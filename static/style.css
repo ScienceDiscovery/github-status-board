@@ -317,6 +317,38 @@ a.ci-run:hover, a.ci-run:focus-visible { outline: 2px solid var(--ink); outline-
 .real-case-link code { color: inherit; }
 .real-case-link:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
 .score-chart text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.biomni-score-list { display: grid; gap: 8px; margin-top: 12px; min-width: 0; }
+.biomni-score-case { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); min-width: 0; overflow: hidden; }
+.biomni-score-case summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; padding: 9px 12px; list-style-position: inside; }
+.biomni-score-case summary:hover { background: var(--surface-2); }
+.biomni-score-case summary code { font-size: 13px; color: var(--ink); }
+.biomni-score-case summary .sub { color: var(--ink-2); font-size: 12px; text-align: right; }
+.biomni-score-detail { border-top: 1px solid var(--grid); padding: 8px 12px 10px; min-width: 0; }
+.biomni-score-charts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; min-width: 0; }
+.biomni-metric { --metric-color: var(--s1); margin: 0; min-width: 0; }
+.biomni-metric--tokens { --metric-color: var(--s2); }
+.biomni-metric--duration { --metric-color: var(--s3); }
+.biomni-metric--memory { --metric-color: var(--s7); }
+.biomni-metric figcaption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 8px 4px; font-size: 12px; }
+.biomni-metric-name { font-weight: 600; }
+.biomni-metric-name::before { content: ''; display: inline-block; width: 14px; height: 3px; margin-right: 6px; background: var(--metric-color); vertical-align: middle; }
+.biomni-metric-latest { color: var(--ink-2); }
+.biomni-score-chart { display: block; width: 100%; height: auto; overflow: visible; }
+.biomni-score-chart text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+.biomni-score-grid { stroke: var(--grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.biomni-score-axis { stroke: var(--axis); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.biomni-metric polyline { fill: none; stroke: var(--metric-color); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.biomni-metric circle { fill: var(--surface); stroke: var(--metric-color); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.biomni-score-empty { padding: 8px 0; font-size: 12px; }
+@media(max-width:1100px){
+  .biomni-score-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media(max-width:500px){
+  .biomni-score-case summary { align-items: flex-start; flex-direction: column; gap: 2px; }
+  .biomni-score-case summary .sub { text-align: left; }
+  .biomni-score-detail { padding-left: 4px; padding-right: 4px; }
+  .biomni-score-charts { grid-template-columns: minmax(0, 1fr); }
+}
 .ratio { display: inline-block; width: 60px; height: 8px; background: var(--surface-2); border-radius: 4px; vertical-align: middle; overflow: hidden; margin-right: 6px; }
 .ratio span { display: block; height: 100%; background: var(--s1); border-radius: 4px; }
 .ratio.bad span { background: var(--critical); }

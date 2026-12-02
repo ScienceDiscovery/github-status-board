@@ -207,6 +207,32 @@ doc['line_sections']={'legacy':dict(ci=wrap(legacy_ci),tests=wrap(legacy_tests))
                       'release':dict(ci=wrap(swarm_ci),tests=wrap(swarm_tests))}
 doc['board']=BoardStore(cfg,persist=False).payload(doc)
 doc['details']={'issue:1':dict(body=item['body'],cross_references=[]),'pr:3':dict(body=pr['body'],cross_references=[])}
+# Default local preview includes the release producer table, rather than
+# requiring browser-route injection. All values here are synthetic fixtures.
+from gsb.reports import summary_tables, summary_table_history
+biomni_runs = []
+for sample, (score, tokens, minutes, memory) in enumerate([
+    ('0.72', '8K', '1.2', '2.1'), ('0.80', '9K', '1.4', '2.3'), ('0.84', '10K', '1.6', '2.5'),
+]):
+    # Exercise opaque keys and a schema key change in the oldest report.
+    keys = ['probe', 'grade', 'all', 'time', 'peak'] if sample else ['old_case', 'old_score', 'old_tokens', 'old_time', 'old_memory']
+    labels = ['case', 'score', 'total tokens', 'duration min', 'peak memory GB']
+    columns = [dict(key=key, label=label) for key, label in zip(keys, labels)]
+    rows = [dict(zip(keys, [f'da-{group}-{case}', score, tokens, minutes, memory]))
+            for group in range(1, 16) for case in range(1, 4)]
+    # Missing data and genuine zeros must remain distinguishable.
+    rows[1].update({keys[2]: '0' if sample == 2 else 'n/a', keys[3]: '0' if sample == 0 else 'n/a', keys[4]: 'n/a'})
+    rows.append(dict(zip(keys, ['DRB-58', '91', '20K', '2.2', '3.0'])))
+    ident = 1001 + sample
+    stamp = f'2026-09-{18 + sample}T12:00:00Z'
+    url = base + f'/actions/runs/{ident}'
+    biomni_runs.append(dict(id=ident, attempt=1, branch='releases/v0.3.0.beta', sha='a'*40,
+        updated_at=stamp, url=url, tests=[dict(name='release-summary', created_at=stamp,
+        counts=dict(tests=46, passed=46, failed=0, skipped=0, flaky=0),
+        url=url+f'/artifacts/{ident}', table=dict(title='case execution',
+        group=dict(key='release', label='L5 · release'), columns=columns, rows=rows))]))
+swarm_tests['summary_tables'] = summary_tables(biomni_runs)
+swarm_tests['summary_table_history'] = summary_table_history(biomni_runs, group_key='release')
 export_site(root/'.e2e/site/github-status-board',doc)
 
 # A different repository publishes a table through the normal test-artifact

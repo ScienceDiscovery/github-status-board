@@ -38,3 +38,23 @@ node .e2e/node_modules/playwright/cli.js test --config test/playwright.config.cj
 ```
 
 修改功能时同步更新对应文档。测试使用独立临时数据，禁止将 fixture 发布为真实看板数据。
+
+Windows 本地预览 L5 release BiomniBench 图表（离线模拟数据，不会触发 GitHub Actions）：
+
+```powershell
+# 在仓库根目录运行
+$env:PYTHONUTF8 = "1"
+python test/prepare-site.py
+python -m http.server 18890 --bind 127.0.0.1 --directory .e2e/site
+```
+
+打开 `http://127.0.0.1:18890/github-status-board/#tests`，选择 release 分支，找到 `case execution` / `L5 · release`，点击 `da-1-1`。四张图来自 summary table；下方 Real E2E 质量评分区的 `Rubric` 和运行耗时属于另一份报告。
+
+在另一个终端运行浏览器回归（需要已有 `.e2e/node_modules` 和系统 Chrome）：
+
+```powershell
+$env:PLAYWRIGHT_CHANNEL = "chrome"
+node .e2e/node_modules/@playwright/test/cli.js test --config=test/playwright.config.cjs
+```
+
+运行回归前先用 Ctrl+C 关闭上述 18890 端口的服务，由 Playwright 自行启动和关闭服务。修改后重新生成预览并刷新浏览器；验证不会写入远程仓库或触发发布。

@@ -278,9 +278,7 @@ def summary_table(value):
 
 def summary_tables(runs):
     """Latest table per producer group/artifact, independent of counts-only reports."""
-    attempts = {}
-    for run in runs:
-        attempts[run["id"]] = max(attempts.get(run["id"], 0), run.get("attempt", 1))
+    attempts = _latest_attempts(runs)
     selected = {}
     for run in sorted(runs, key=lambda r: (r.get("updated_at") or r.get("created_at") or "", r["id"]), reverse=True):
         if run.get("attempt", 1) != attempts[run["id"]]:
@@ -299,6 +297,38 @@ def summary_tables(runs):
                 "url": report.get("url"), "run_url": run.get("url"),
             }
     return list(selected.values())
+
+
+def _latest_attempts(runs):
+    attempts = {}
+    for run in runs:
+        attempts[run["id"]] = max(attempts.get(run["id"], 0), run.get("attempt", 1))
+    return attempts
+
+
+def summary_table_history(runs, limit=30, group_key=None):
+    """Return bounded table observations, excluding superseded run attempts."""
+    attempts = _latest_attempts(runs)
+    history = []
+    ordered = sorted(runs, key=lambda r: (r.get("updated_at") or r.get("created_at") or "", r["id"]), reverse=True)
+    for run in ordered:
+        if run.get("attempt", 1) != attempts[run["id"]]:
+            continue
+        for report in run.get("tests", []):
+            table = report.get("table")
+            if not table:
+                continue
+            if group_key is not None and (table.get("group") or {}).get("key") != group_key:
+                continue
+            history.append({
+                "artifact": report["name"], "table": table, "totals": report.get("counts"),
+                "run_id": run["id"], "sha": run.get("sha"), "attempt": run.get("attempt", 1),
+                "branch": run.get("branch"), "created_at": report.get("created_at") or run.get("updated_at"),
+                "url": report.get("url"), "run_url": run.get("url"),
+            })
+            if len(history) >= limit:
+                return history
+    return history
 
 
 def parse_report_zip(blob):

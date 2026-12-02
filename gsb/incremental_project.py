@@ -13,7 +13,7 @@ from .lines import canonical_branch, configured_lines, line_of, target_of
 from .work_trend import daily_trend
 from .public_sections import public_ops, public_tests, score_history, daily_score_runs, latest_score_report, envelope
 from .sync import stamp, date
-from .reports import summary_tables
+from .reports import summary_table_history, summary_tables
 
 
 SUPPLEMENT_TESTS_VERSION = 8
@@ -188,14 +188,18 @@ def build_snapshot(sync):
     trend_upgrade = any(isinstance(((old.get("sections") or {}).get(kind) or {}).get("data"), dict)
                         and "trend" not in old["sections"][kind]["data"] for kind in ("issues", "prs"))
     lanes_upgrade = old.get("lines") != lines
+    summary_history_upgrade = False
     last_day = sync.now.astimezone(DISPLAY_ZONE).date().isoformat()
     for line in lines:
         sections = old.get("sections", {}) if line["default"] else old.get("line_sections", {}).get(line["key"], {})
+        test_data = (sections.get("tests") or {}).get("data")
+        summary_history_upgrade = summary_history_upgrade or (isinstance(test_data, dict) and bool(test_data)
+                                                              and "summary_table_history" not in test_data)
         view = ((sections.get("ci") or {}).get("data") or {}).get("lanes") or {}
         lanes_upgrade = lanes_upgrade or view.get("days", [])[-1:] != [last_day]
         lanes_upgrade = lanes_upgrade or [lane["key"] for lane in view.get("lanes", [])] != [key for key, _ in LANES]
     # Reprojecting stored run categories must not invalidate test-artifact caches.
-    if (not history.changed and not sync.tagged.changed and not cache_upgrade and not lanes_upgrade and not trend_upgrade and old.get("sync") == progress
+    if (not history.changed and not sync.tagged.changed and not cache_upgrade and not lanes_upgrade and not trend_upgrade and not summary_history_upgrade and old.get("sync") == progress
             and old.get("generated_at", "")[:10] == stamp(midnight)[:10]):
         return old
     cfg = sync.cfg
@@ -334,6 +338,7 @@ def build_snapshot(sync):
             table_runs = history.select("runs", lambda r, key=key: run_line.get(r["id"]) == key
                                         and r["attempt"] == index[r["id"]]["attempt"])
             tests["data"]["summary_tables"] = summary_tables(table_runs)
+            tests["data"]["summary_table_history"] = summary_table_history(table_runs, group_key="release")
             daily = history.select("runs", lambda r, key=key: r.get("channel") == "daily"
                                    and run_line.get(r["id"]) == key, limit=120)
             # The current CI window is capped at 100 runs and can lose yesterday's

@@ -1158,7 +1158,103 @@
     }));
   }
 
-  function summaryTables(reports) {
+  function summaryScoreValue(value) {
+    if (value == null || String(value).trim() === '') return null;
+    const text = String(value).trim().replace(/,/g, '');
+    if (!text || /^(?:n\/a|na|null|none|[-—])$/i.test(text)) return null;
+    const number = Number(text.replace(/%$/, ''));
+    return Number.isFinite(number) ? number : null;
+  }
+
+  function summaryTokensValue(value) {
+    if (value == null || String(value).trim() === '') return null;
+    const text = String(value).trim().replace(/,/g, '');
+    if (!text || /^(?:n\/a|na|null|none|[-—])$/i.test(text)) return null;
+    const match = text.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*([kKmMgGbB])?$/);
+    if (!match) return null;
+    const number = Number(match[1]);
+    const multiplier = { k: 1e3, m: 1e6, g: 1e9, b: 1e9 }[(match[2] || '').toLowerCase()] || 1;
+    const result = number * multiplier;
+    return Number.isFinite(result) ? result : null;
+  }
+
+  function biomniMetricChart(caseName, points, metric) {
+    const values = points.map((point, index) => ({ ...point, index, value: metric.parse(point[metric.key]) }));
+    const measured = values.filter((point) => point.value != null);
+    const latest = values.at(-1);
+    const current = latest?.value == null ? '—' : String(latest[metric.key]);
+    const caption = `<figcaption><span class="biomni-metric-name">${esc(metric.label)}</span><span class="biomni-metric-latest num" title="最新运行">${esc(current)}</span></figcaption>`;
+    const figure = (body) => `<figure class="biomni-metric biomni-metric--${metric.key}">${caption}${body}</figure>`;
+    if (!measured.length) return figure(`<div class="muted biomni-score-empty">没有可用的 ${esc(metric.label)} 数值</div>`);
+    const w = 360, h = 184, left = 48, right = 14, top = 12, bottom = 28;
+    const low = Math.min(...measured.map((point) => point.value));
+    const high = Math.max(...measured.map((point) => point.value));
+    const scale = Math.max(Math.abs(high), Math.abs(low), 1);
+    const pad = Math.max((high - low) * .18, scale <= 1 ? .02 : 1);
+    const yMin = low - pad, yMax = high + pad, range = yMax - yMin || 1;
+    const xAt = (index) => values.length === 1 ? (w + left - right) / 2 : left + index * (w - left - right) / (values.length - 1);
+    const yAt = (value) => top + (yMax - value) / range * (h - top - bottom);
+    const tickText = metric.format;
+    const ticks = [yMax, (yMin + yMax) / 2, yMin];
+    const grid = ticks.map((value) => {
+      const y = yAt(value).toFixed(1);
+      return `<line class="biomni-score-grid" x1="${left}" x2="${w - right}" y1="${y}" y2="${y}"></line><text x="${left - 7}" y="${(Number(y) + 4).toFixed(1)}" text-anchor="end">${esc(tickText(value))}</text>`;
+    }).join('');
+    const pointsText = measured.map((point) => `${xAt(point.index).toFixed(1)},${yAt(point.value).toFixed(1)}`).join(' ');
+    const line = measured.length > 1 ? `<polyline class="${metric.lineClass}" points="${pointsText}"></polyline>` : '';
+    const dots = measured.map((point) => {
+      const raw = point[metric.key];
+      const label = `${date(point.created_at)} · ${metric.label} ${raw == null ? tickText(point.value) : raw} · run ${point.run_id}`;
+      const dot = `<circle class="${metric.dotClass}" cx="${xAt(point.index).toFixed(1)}" cy="${yAt(point.value).toFixed(1)}" r="4"${tip(label)}><title>${esc(label)}</title></circle>`;
+      return /^https:\/\//.test(point.url || '') ? link(point.url, dot, ` aria-label="${esc(label)}"`) : dot;
+    }).join('');
+    const day = (point) => point.created_at ? new Date(point.created_at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '—';
+    const axis = values.length === 1
+      ? `<text x="${xAt(0).toFixed(1)}" y="${h - 7}" text-anchor="middle">${esc(day(values[0]))}</text>`
+      : `<text x="${xAt(0).toFixed(1)}" y="${h - 7}" text-anchor="start">${esc(day(values[0]))}</text><text x="${xAt(values.length - 1).toFixed(1)}" y="${h - 7}" text-anchor="end">${esc(day(values.at(-1)))}</text>`;
+    return figure(`<svg class="biomni-score-chart ${metric.chartClass}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(caseName)} ${esc(metric.label)} 历史趋势">${grid}<line class="biomni-score-axis" x1="${left}" y1="${top}" x2="${left}" y2="${h - bottom}"></line><line class="biomni-score-axis" x1="${left}" y1="${h - bottom}" x2="${w - right}" y2="${h - bottom}"></line>${line}${dots}${axis}</svg>`);
+  }
+
+  function biomniScoreSummary(report, history) {
+    const table = report.table, columns = table.columns || [];
+    const caseColumn = columns.find((column) => column.key === 'case' || /^case$/i.test(column.label || ''))?.key || 'case';
+    const decimal = (value) => Number(value.toFixed(2)).toString();
+    const metrics = [
+      { key: 'score', label: 'score', parse: summaryScoreValue, format: (value) => value.toFixed(2) },
+      { key: 'tokens', label: 'total tokens', parse: summaryTokensValue, format: (value) => Math.abs(value) >= 1e9 ? `${decimal(value / 1e9)}B` : Math.abs(value) >= 1e6 ? `${decimal(value / 1e6)}M` : Math.abs(value) >= 1e3 ? `${decimal(value / 1e3)}K` : decimal(value) },
+      { key: 'duration', label: 'duration min', parse: summaryScoreValue, format: decimal },
+      { key: 'memory', label: 'peak memory GB', parse: summaryScoreValue, format: decimal },
+    ].map((metric) => ({ ...metric, chartClass: `biomni-score-chart--${metric.key}`, lineClass: `biomni-${metric.key}-line`, dotClass: `biomni-${metric.key}-dot` }));
+    const latestRows = (table.rows || []).filter((row) => /^da-/i.test(String(row[caseColumn] || '')));
+    const observations = new Map(latestRows.map((row) => [String(row[caseColumn]), []]));
+    const source = Array.isArray(history) && history.length ? history : [report];
+    for (const item of source) {
+      const itemTable = item.table || {};
+      if (item.artifact !== report.artifact || itemTable.title !== table.title || itemTable.group?.key !== table.group?.key) continue;
+      // Producer keys are opaque and can change between report versions.
+      const itemColumns = itemTable.columns || [];
+      const findColumn = (label, fallback) => itemColumns.find((column) => String(column.label || '').trim().toLowerCase() === label.toLowerCase())?.key
+        || itemColumns.find((column) => column.key === fallback)?.key || fallback;
+      const itemCaseColumn = findColumn('case', 'case');
+      for (const row of itemTable.rows || []) {
+        const name = String(row[itemCaseColumn] || '');
+        if (observations.has(name)) observations.get(name).push({ ...Object.fromEntries(metrics.map((metric) => [metric.key, row[findColumn(metric.label, metric.key)]])), created_at: item.created_at, run_id: item.run_id, url: item.run_url || item.url });
+      }
+    }
+    const counts = report.totals;
+    const countText = [['用例', 'tests'], ['通过', 'passed'], ['失败', 'failed'], ['跳过', 'skipped'], ['重试通过', 'flaky']]
+      .map(([label, field]) => `<span>${label} ${n(counts?.[field])}</span>`).join(' · ');
+    const cases = latestRows.map((row) => {
+      const name = String(row[caseColumn]);
+      const points = observations.get(name) || [];
+      points.sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0) || Number(a.run_id) - Number(b.run_id));
+      return `<details class="biomni-score-case"><summary><code>${esc(name)}</code></summary><div class="biomni-score-detail"><div class="biomni-score-charts">${metrics.map((metric) => biomniMetricChart(name, points, metric)).join('')}</div></div></details>`;
+    }).join('');
+    const sourceInfo = `<p class="muted summary-source">${link(report.run_url || report.url, `run #${esc(report.run_id)} / attempt ${esc(report.attempt ?? '—')}`)} · ${date(report.created_at)} · <code>${esc(report.branch)}</code> · <code title="${esc(report.sha)}">${esc(report.sha?.slice(0, 12))}</code> · ${link(report.url, esc(report.artifact))}</p>`;
+    return `<section class="card summary-table biomni-score-summary" data-summary-group="${esc(table.group?.key || '')}"><h3>${esc(table.title)}</h3><p>${badge(table.group?.label || '未分组（旧报告）', 'info')} <span class="summary-counts">${countText}</span></p>${sourceInfo}<p class="muted">默认只列出 BiomniBench-DA 用例；展开查看 score、total tokens、duration min、peak memory GB 历史趋势。</p><div class="biomni-score-list">${cases || '<div class="empty">没有 BiomniBench-DA 用例</div>'}</div></section>`;
+  }
+
+  function summaryTables(reports, history = []) {
     const available = reports.filter(report => report.table);
     if (!available.length) return '';
     const key = report => JSON.stringify(report.table.group?.key ?? null);
@@ -1173,6 +1269,7 @@
       const counts = report.totals;
       const countText = [['用例', 'tests'], ['通过', 'passed'], ['失败', 'failed'], ['跳过', 'skipped'], ['重试通过', 'flaky']]
         .map(([label, field]) => `<span>${label} ${n(counts?.[field])}</span>`).join(' · ');
+      if (title === 'case execution' && report.table.group?.key === 'release') return biomniScoreSummary(report, history);
       return `<section class="card summary-table" data-summary-group="${esc(report.table.group?.key || '')}"><h3>${esc(title)}</h3><p>${badge(report.table.group?.label || '未分组（旧报告）', 'info')} <span class="summary-counts">${countText}</span></p><p class="muted">${link(report.run_url || report.url, `run #${esc(report.run_id)} / attempt ${esc(report.attempt ?? '—')}`)} · ${date(report.created_at)} · <code>${esc(report.branch)}</code> · <code title="${esc(report.sha)}">${esc(report.sha?.slice(0, 12))}</code> · ${link(report.url, esc(report.artifact))}</p><div class="table-wrap" tabindex="0" role="region" aria-label="${esc(title)}"><table><thead><tr>${columns.map(column => `<th scope="col">${esc(column.label)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${columns.map(column => `<td>${esc(row[column.key])}</td>`).join('')}</tr>`).join('')}</tbody></table></div></section>`;
     }).join('');
   }
@@ -1191,7 +1288,7 @@
       { label: 'CI 最近 E2E 用例', value: n(e2e?.totals?.tests), sub: e2e?.totals ? `${e2e.totals.passed} 通过 · ${e2e.totals.failed} 失败/超时 · ${e2e.totals.skipped} 跳过 · ${e2e.totals.flaky} 重试通过` : e2e ? '产物存在但没有解析出用例数' : '无产物', tone: e2e?.totals?.failed ? 'bad' : e2e?.totals ? 'good' : '' },
     ]);
     html += e2eRecordsSection();
-    html += summaryTables(d.summary_tables ?? d.executed);
+    html += summaryTables(d.summary_tables ?? d.executed, d.summary_table_history);
     html += realScoresSection(d.executed, d.score_history, d.score_runs, d.mock_real_e2e, d.local_artifact_preview, d.score_report);
     html += taggedSection(d.tagged, line);
 
