@@ -159,6 +159,35 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(updated['sections']['ops']['data']['marker'],'old-ops')
         self.assertEqual(updated['sections']['tests']['data']['marker'],'new-tests')
 
+    def test_same_day_snapshot_adds_summary_history_without_refetching_supplements(self):
+        sync = Sync(Source(runs=1), self.root, REPO, now=NOW).collect()
+        record = deepcopy(sync.history.get('runs', '1-1'))
+        record['reports_status'] = 'available'
+        record['tests'] = [dict(name='e2e-results', artifact_id=1, layer='e2e', status='available', cases=[],
+            counts=dict(tests=1, passed=1, failed=0, skipped=0, flaky=0),
+            table=dict(title='case execution', group=dict(key='release', label='L5 · release'),
+                columns=[dict(key='case', label='case'), dict(key='score', label='score')],
+                rows=[dict(case='da-10-1', score='80')]))]
+        sync.history.put('runs', record)
+        with patch('gsb.incremental_project.public_ops', return_value={}), \
+             patch('gsb.incremental_project.public_tests', return_value={'marker': 'cached-tests'}):
+            doc = build_snapshot(sync)
+        self.persist(sync)
+        del doc['sections']['tests']['data']['summary_table_history']
+        path = self.root/'site/data/snapshot.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(encode(doc))
+        sync = Sync(Source(runs=1), self.root, REPO, now=NOW+timedelta(minutes=10))
+        sync.meta = sync.gh.get('/repos/'+REPO)
+        self.assertFalse(sync.history.changed)
+        with patch('gsb.incremental_project.public_ops', side_effect=AssertionError('ops must stay cached')), \
+             patch('gsb.incremental_project.public_tests', side_effect=AssertionError('tests must stay cached')):
+            updated = build_snapshot(sync)
+        self.assertIn('summary_table_history', updated['sections']['tests']['data'])
+        history = updated['sections']['tests']['data']['summary_table_history']
+        self.assertEqual([(item['run_id'], item['attempt']) for item in history], [(1, 1)])
+        self.assertEqual(history[0]['table']['rows'], [dict(case='da-10-1', score='80')])
+
     def test_grouped_tables_survive_the_current_run_window_without_reusing_old_attempts(self):
         sync = Sync(Source(), self.root, REPO, now=NOW).collect()
         for ident in range(1, 107):

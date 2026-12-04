@@ -108,6 +108,32 @@ class ReportsTests(unittest.TestCase):
         self.assertEqual(full['summary_tables'], tables)
         self.assertNotIn('table', full['executed'][0])
 
+    def test_summary_table_history_keeps_latest_attempts(self):
+        from gsb.reports import summary_table_history
+
+        def run(ident, created, attempt=1, group='release', case='da-10-1', score='80'):
+            table = dict(title='case execution', group=dict(key=group, label='L5 · release'),
+                         columns=[dict(key='case', label='case'), dict(key='score', label='score'),
+                                  dict(key='tokens', label='generated tokens')],
+                         rows=[dict(case=case, score=score, tokens='12K'),
+                               dict(case='DRB-58', score='n/a', tokens='10K')])
+            return dict(id=ident, attempt=attempt, branch='releases/v0.3.0.beta', sha=str(ident) * 20,
+                        updated_at=created, url=f'https://example.com/runs/{ident}', tests=[dict(
+                            name='real-e2e-results', url=f'https://example.com/artifacts/{ident}',
+                            created_at=created, table=table, counts=dict(tests=2, passed=2, failed=0, skipped=0, flaky=0))])
+
+        history = summary_table_history([
+            run(7, '2026-09-03T00:00:00Z', 2, score='91'),
+            run(7, '2026-09-03T00:00:00Z', 1, score='70'),
+            run(6, '2026-09-02T00:00:00Z', 1, score='80'),
+            run(5, '2026-09-01T00:00:00Z', 1, group='merge', score='60'),
+        ], group_key='release')
+
+        self.assertEqual([row['run_id'] for row in history], [7, 6])
+        self.assertEqual([row['table']['rows'][0]['score'] for row in history], ['91', '80'])
+        self.assertEqual(history[0]['table']['rows'][0]['case'], 'da-10-1')
+        self.assertNotIn('merge', json.dumps(history))
+
     def test_non_science_repository_table_survives_collection_and_both_snapshot_paths(self):
         from datetime import datetime, timezone
         from unittest.mock import patch

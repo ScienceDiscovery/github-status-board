@@ -35,10 +35,10 @@ ARTIFACT = "e2e-results"
 BUNDLE = "e2e-html"
 BUNDLE_WORKFLOW = ".github/workflows/collect.yml"
 INDEX = "site/data/e2e/index.json"
-VERSION = 3
+VERSION = 4
 MAX_RECORDS = 20                  # newest unexpired artifacts that get records
 MAX_DOWNLOADS = 2                 # source artifact downloads per collection
-ARTIFACT_BYTES = 80 * 1024 * 1024  # one compressed ZIP, including this separate phase
+ARTIFACT_BYTES = 128 * 1024 * 1024  # one compressed ZIP; release gates upload ~90 MB
 REPORT_BYTES = 40 * 1024 * 1024   # one report, including referenced journey directories
 SITE_BYTES = 256 * 1024 * 1024    # all attached reports together
 MAX_CASES, MAX_STEPS, STEP_DEPTH = 500, 3000, 8
@@ -308,6 +308,72 @@ def read_artifact(blob, *, html=True, room=SITE_BYTES):
     return slices, files
 
 
+def read_quality(blob):
+    """AI judge scores and checkpoints published beside the Playwright reports.
+
+    Any ZIP member named quality.json (one per slice, or one for the whole run) holds
+    either per-case rows, cases: [{title, file, score, verdict, checkpoints: [{name,
+    status}]}], or run aggregates, ai: {avg, scored, total} and checkpoints:
+    {passed, total}. Every file contributes to the run averages (weighted by scored
+    cases) and the first rows are kept for the board. Returns None when the artifact
+    carries no scores.
+    """
+    docs = []
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        for item in archive.infolist():
+            if item.is_dir() or not item.orig_filename.lower().endswith("quality.json") or item.file_size > 4 * 1024 * 1024:
+                continue
+            try:
+                doc = json.loads(archive.read(item).decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if isinstance(doc, dict):
+                docs.append(doc)
+    if not docs:
+        return None
+    score_sum = weight = 0.0
+    scored = passed = total = rows_total = 0
+    cases = []
+    for doc in docs:
+        rows = doc["cases"] if isinstance(doc.get("cases"), list) else None
+        if rows is None:
+            ai, checkpoints = doc.get("ai"), doc.get("checkpoints")
+            if isinstance(ai, dict):
+                avg = ai.get("avg")
+                if isinstance(avg, (int, float)) and not isinstance(avg, bool):
+                    count = ai["scored"] if isinstance(ai.get("scored"), int) and ai["scored"] > 0 else 1
+                    weight += avg * count
+                    scored += count
+                rows_total += ai["total"] if isinstance(ai.get("total"), int) else 0
+            if isinstance(checkpoints, dict):
+                passed += checkpoints["passed"] if isinstance(checkpoints.get("passed"), int) else 0
+                total += checkpoints["total"] if isinstance(checkpoints.get("total"), int) else 0
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            rows_total += 1
+            score = row.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                score_sum += score
+                scored += 1
+            checkpoints = [c for c in (row["checkpoints"] if isinstance(row.get("checkpoints"), list) else []) if isinstance(c, dict)]
+            failed = [_text(c.get("name"), 120) for c in checkpoints if c.get("status") not in ("passed", "pass", "ok", True)]
+            total += len(checkpoints)
+            passed += len(checkpoints) - len(failed)
+            if len(cases) < MAX_CASES:
+                case = {k: _text(row[k]) for k in ("title", "file", "verdict") if row.get(k)}
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    case["score"] = round(float(score), 2)
+                if failed:
+                    case["failed_checkpoints"] = failed[:20]
+                cases.append(case)
+    if not scored and not total:
+        return None
+    return {"ai": {"avg": round((score_sum + weight) / scored, 2) if scored else None, "scored": scored, "total": rows_total},
+            "checkpoints": {"passed": passed, "total": total}, **({"cases": cases} if cases else {})}
+
+
 def window_runs(snapshot):
     """Runs the published board shows: CI lanes of every line and the recent runs."""
     runs = {}
@@ -438,6 +504,7 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
         record["status"] = "ready"
         record["totals"] = {k: sum((s["totals"] or {}).get(k, 0) for s in slices) for k in ("tests", *FIELDS)}
         record["steps"] = f"data/e2e/{artifact['id']}.json"
+        record["quality"] = read_quality(blob)
         for s in slices:
             report = s["report"]
             if s["slice"] in html:

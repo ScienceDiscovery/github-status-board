@@ -27,7 +27,7 @@ class Config:
     static_dir: Path = ROOT / "static"
     # Actions artifacts that carry test results; parsed for the test tab.
     artifact_names: list[str] = field(default_factory=lambda: ["ut-results", "st-results", "e2e-results", "real-e2e-results"])
-    artifact_max_bytes: int = 80 * 1024 * 1024
+    artifact_max_bytes: int = 128 * 1024 * 1024  # release gates zip ~90 MB of reports and screenshots
     review_sla_days: int = 3              # open PR without review after this many days is "waiting too long"
     stale_days: int = 30                  # issue with no update for this long counts as stale
     pr_idle_days: int = 14
@@ -50,7 +50,7 @@ class Config:
             job_history_runs=_int("GSB_JOB_HISTORY_RUNS", cls.job_history_runs),
             run_pages=_int("GSB_RUN_PAGES", cls.run_pages),
             issue_pages=_int("GSB_ISSUE_PAGES", cls.issue_pages),
-            artifact_max_bytes=_int("GSB_ARTIFACT_MAX_MB", 80) * 1024 * 1024,
+            artifact_max_bytes=_int("GSB_ARTIFACT_MAX_MB", 128) * 1024 * 1024,
             local_checkout=os.environ.get("GSB_LOCAL_CHECKOUT") or None,
             disk_cache=os.environ.get("GSB_DISK_CACHE", "1").strip().lower() not in ("0", "false", "no", "off"),
         )

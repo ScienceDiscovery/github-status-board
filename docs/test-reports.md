@@ -54,6 +54,12 @@ Actions 产物名使用 `ut-results`、`st-results`、`e2e-results`、`real-e2e-
 
 E2E 页提供分组筛选，每个分组、每个产物名保留最近有表格的运行，分别标明 run、SHA、attempt、分支和该表计数。各组不累加，后来的同名无表格产物不会遮住已有表格；展示的是最近有表格的运行，不保证它就是整仓最新的一次 CI。增量快照从所属分支线的完整已采集历史选表，不受最近 100 次运行窗口影响。同一 run 只认最新 attempt，最新 attempt 没有表时不会挪用它的旧 attempt。
 
+### BiomniBench-DA release 趋势
+
+`title: "case execution"`、`group.key: "release"` 的表格使用专用展示：默认只列出 `da-*` 用例名，展开后显示 score、total tokens、duration min、peak memory GB 四张独立折线图。指标按各次表格的列标签定位，保留原始单位；total tokens 支持 K/M/B 缩写，缺失值不补零。其他表格沿用通用渲染。
+
+每个分支线从已保存的历史生成最多 30 条 release 分组表格记录，同一 run 只使用最新 attempt。前端匹配相同 artifact、title 和 group，再按当前表格中的用例名聚合。最新表格仍显示 run、attempt、日期、分支、SHA 和 artifact 出处；历史点可点击打开对应 run。升级时直接从本地历史重建缺失的历史字段，不额外刷新测试产物缓存。
+
 ### 评分与计数
 
 Real E2E 的简化分数与运行耗时随每次 run / attempt 保存在看板历史记录中。E2E 页按分支线、用例 ID 汇总最近 30 次有记录的运行；同一 run 重跑只采用最新 attempt；每个北京日取一次运行，手动或触发式优先，但只在最新 attempt 有可读 `real-e2e-results` 评分的运行中挑选，仍在运行或产物不可读的运行不会挡掉当天已读到的结果；缺失指标或耗时留空，不当作 0。E2E 页在每个用例下直接画出这些点的全部曲线，不需要打开弹窗。历史只从已采集的产物累积，无法用最新结果推造过去的趋势。

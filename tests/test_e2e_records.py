@@ -256,6 +256,30 @@ class StepParsingTests(unittest.TestCase):
         self.assertEqual((files, slices[0]['report']['reason'], len(slices[0]['cases'])), ({}, 'over_budget', 4))
 
 
+class QualityTests(unittest.TestCase):
+    """quality.json members become the run's AI average and checkpoint rate."""
+    def test_rows_are_summed_and_kept_for_the_board(self):
+        rows = {'cases': [
+            dict(title='导出报告', file='a.spec.ts', score=8.5, verdict='pass', checkpoints=[dict(name='页面可交互', status='passed'), dict(name='结果可追溯', status='passed')]),
+            dict(title='后台执行完成', file='a.spec.ts', score=7, verdict='fail', checkpoints=[dict(name='页面可交互', status='passed'), dict(name='结果可追溯', status='failed')]),
+            dict(title='无评分', file='b.spec.ts', verdict='skip'),
+        ]}
+        aggregates = {'ai': {'avg': 9.0, 'scored': 2, 'total': 2}, 'checkpoints': {'passed': 4, 'total': 4}}
+        quality = e2e_records.read_quality(archive({'s1/e2e/test-results/quality.json': json.dumps(rows), 's2/quality.json': json.dumps(aggregates),
+                                                    's1/e2e/test-results/other.json': '{}'}))
+        self.assertEqual(quality['ai'], {'avg': 8.38, 'scored': 4, 'total': 5})
+        self.assertEqual(quality['checkpoints'], {'passed': 7, 'total': 8})
+        self.assertEqual(quality['cases'][1], {'title': '后台执行完成', 'file': 'a.spec.ts', 'verdict': 'fail', 'score': 7.0, 'failed_checkpoints': ['结果可追溯']})
+        self.assertEqual(quality['cases'][2], {'title': '无评分', 'file': 'b.spec.ts', 'verdict': 'skip'})
+
+    def test_aggregates_are_weighted_and_absent_files_mean_no_scores(self):
+        docs = [{'ai': {'avg': 8.0, 'scored': 3, 'total': 3}, 'checkpoints': {'passed': 5, 'total': 6}}, {'ai': {'avg': 6.0, 'scored': 1}}]
+        quality = e2e_records.read_quality(archive({f's{i}/quality.json': json.dumps(doc) for i, doc in enumerate(docs)}))
+        self.assertEqual((quality['ai'], quality['checkpoints'], 'cases' in quality), ({'avg': 7.5, 'scored': 4, 'total': 3}, {'passed': 5, 'total': 6}, False))
+        self.assertIsNone(e2e_records.read_quality(archive({'s/results.json': json.dumps({'suites': []})})))
+        self.assertIsNone(e2e_records.read_quality(archive({'s/quality.json': '{not json'})))
+
+
 class ReplacementTests(unittest.TestCase):
     def test_successful_upgrade_replaces_old_html_without_double_counting_site_space(self):
         with tempfile.TemporaryDirectory() as root:
@@ -297,7 +321,7 @@ class ReplacementTests(unittest.TestCase):
             # Keeping version 2 makes the failed upgrades retryable on the next collection.
             retried = refresh(Source(listing), REPO, root, snapshot(900, 901, 902), NOW, bundle=43)
             self.assertEqual([(r['artifact_id'], r['version'], r['bundle']) for r in json.loads(retried.files[e2e_records.INDEX])['records']],
-                             [(102, 3, 43), (101, 3, 43), (100, 2, 41)])
+                             [(102, 4, 43), (101, 4, 43), (100, 2, 41)])
 
     def test_old_ready_records_are_downloaded_again_newest_first_with_the_same_limit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -311,7 +335,7 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(source.downloads, [102, 101])
             records = json.loads(result.files[e2e_records.INDEX])['records']
             self.assertEqual([(r['artifact_id'], r['status'], r['version'], r['bundle']) for r in records],
-                             [(102, 'ready', 3, 42), (101, 'ready', 3, 42), (100, 'ready', 2, 41)])
+                             [(102, 'ready', 4, 42), (101, 'ready', 4, 42), (100, 'ready', 2, 41)])
             checkout(root, result)
             source = Source(listing)
             refresh(source, REPO, root, snapshot(900, 901, 902), NOW, bundle=43)
@@ -555,13 +579,13 @@ class CollectionIsolationTests(unittest.TestCase):
         import publish
         from gsb.sync import Budget
 
-        source = Source([artifact(101, 901, size=80 * 1024 * 1024 + 1), artifact(102, 902)])
+        source = Source([artifact(101, 901, size=e2e_records.ARTIFACT_BYTES + 1), artifact(102, 902)])
         sync = SimpleNamespace(gh=Budget(source), repo=REPO, now=NOW, cfg=SimpleNamespace(artifact_max_bytes=200 * 1024 * 1024))
         with tempfile.TemporaryDirectory() as root, patch.object(publish, 'ROOT', Path(root)), \
              patch.object(source, 'download_artifact', wraps=source.download_artifact) as download:
             result = publish.e2e_run_records(sync, snapshot(901, 902))
         self.assertEqual(source.downloads, [102])
-        self.assertEqual(download.call_args.kwargs['max_bytes'], 80 * 1024 * 1024)
+        self.assertEqual(download.call_args.kwargs['max_bytes'], e2e_records.ARTIFACT_BYTES)
         records = {r['artifact_id']: r for r in json.loads(result.files[e2e_records.INDEX])['records']}
         self.assertEqual(records[101]['status'], 'too_large')
 

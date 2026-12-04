@@ -1370,3 +1370,76 @@ test('release branch entries show window data and hide empty or expired lines af
   await expect(ci.locator('.line-switch')).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test('BiomniBench-DA release score trends', async ({ page }) => {
+  await page.route('**/github-status-board/data/snapshot.json*', async (route) => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const tests = snapshot.line_sections.release.tests.data;
+    const columns = [
+      { key: 'ordinal', label: '#' },
+      { key: 'case', label: 'case' },
+      { key: 'status', label: 'status' },
+      { key: 'score', label: 'score' },
+      { key: 'memory', label: 'peak memory GB' },
+      { key: 'tokens', label: 'total tokens' },
+      { key: 'calls', label: 'tool calls' },
+      { key: 'duration', label: 'duration min' },
+    ];
+    const rows = (first, second, firstTokens = '10K', secondTokens = '11K') => [
+      { ordinal: '1', case: 'da-10-1', status: 'passed', score: first, memory: '2.1', tokens: firstTokens, calls: '4', duration: '1.2' },
+      { ordinal: '2', case: 'da-10-3', status: 'passed', score: second, memory: '2.4', tokens: secondTokens, calls: '5', duration: '1.4' },
+      { ordinal: '3', case: 'DRB-58', status: 'passed', score: '91', memory: '3.0', tokens: '20K', calls: '8', duration: '2.2' },
+    ];
+    const table = (run, created_at, first, second) => ({
+      artifact: 'release-summary', run_id: run, attempt: 1, branch: 'releases/v0.3.0.beta',
+      sha: 'a'.repeat(40), created_at, url: `https://github.com/ScienceDiscovery/sciencediscovery/actions/runs/${run}/artifacts/1`,
+      run_url: `https://github.com/ScienceDiscovery/sciencediscovery/actions/runs/${run}`,
+      totals: { tests: 3, passed: 3, failed: 0, skipped: 0, flaky: 0 },
+      table: { title: 'case execution', group: { key: 'release', label: 'L5 · release' }, columns, rows: rows(first, second, run === 902 ? '10K' : '8K', run === 902 ? '11K' : '9K') },
+    });
+    tests.summary_tables = [table(902, '2026-09-20T12:00:00Z', '0.84', '0.76')];
+    tests.summary_table_history = [
+      table(902, '2026-09-20T12:00:00Z', '0.84', '0.76'),
+      table(901, '2026-09-19T12:00:00Z', '0.72', 'n/a'),
+    ];
+    await route.fulfill({ response, json: snapshot });
+  });
+  await page.goto('/github-status-board/#tests');
+  await page.locator('#tab-tests [data-line="release"]').click();
+  const tab = page.locator('#tab-tests');
+  const section = tab.locator('.biomni-score-summary');
+  await expect(section.getByRole('heading')).toHaveText('case execution');
+  await expect(section.locator('.biomni-score-case')).toHaveCount(2);
+  await expect(section).toContainText('da-10-1');
+  await expect(section).toContainText('da-10-3');
+  await expect(section).not.toContainText('DRB-58');
+  await expect(section.locator('th')).toHaveCount(0);
+  await expect(section.locator('details')).toHaveCount(2);
+  await expect(section.locator('details[open]')).toHaveCount(0);
+  await expect(section.locator('.biomni-score-chart:visible')).toHaveCount(0);
+  await section.locator('summary').first().click();
+  await expect(section.locator('.biomni-score-case').first()).toHaveAttribute('open', '');
+  const firstCase = section.locator('.biomni-score-case').first();
+  await expect(firstCase.locator('.biomni-score-chart')).toHaveCount(4);
+  const scoreChart = firstCase.locator('.biomni-score-chart').nth(0);
+  const tokensChart = firstCase.locator('.biomni-score-chart').nth(1);
+  await expect(scoreChart).toBeVisible();
+  await expect(scoreChart).toHaveAttribute('aria-label', /da-10-1.*score/);
+  await expect(tokensChart).toBeVisible();
+  await expect(tokensChart).toHaveAttribute('aria-label', /da-10-1.*total tokens/);
+  await expect(scoreChart.locator('.biomni-score-line')).toHaveCount(1);
+  await expect(scoreChart.locator('.biomni-score-dot')).toHaveCount(2);
+  await expect(tokensChart.locator('.biomni-tokens-line')).toHaveCount(1);
+  await expect(tokensChart.locator('.biomni-tokens-dot')).toHaveCount(2);
+  await expect(tokensChart.locator('title').nth(0)).toContainText('8K');
+  await expect(tokensChart.locator('title').nth(1)).toContainText('10K');
+  await section.locator('summary').nth(1).click();
+  const secondCase = section.locator('.biomni-score-case').nth(1);
+  await expect(secondCase.locator('.biomni-score-chart')).toHaveCount(4);
+  await expect(secondCase.locator('.biomni-score-chart').nth(0).locator('.biomni-score-dot')).toHaveCount(1);
+  await expect(secondCase.locator('.biomni-score-chart').nth(0).locator('.biomni-score-line')).toHaveCount(0);
+  await expect(secondCase.locator('.biomni-score-chart').nth(1).locator('.biomni-tokens-dot')).toHaveCount(2);
+  await expect(secondCase.locator('.biomni-score-chart').nth(1).locator('.biomni-tokens-line')).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
