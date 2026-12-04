@@ -1706,10 +1706,16 @@
   function uiE2eSection(d) {
     const view = STATE.uiE2eView;
     const wrap = (body) => `<div id="ui-e2e" data-ui-e2e class="ue2e-section">${body}</div>`;
-    const all = e2eRuns();
     const hasData = (r) => r && r.totals.tests > 0;
+    // A branch line shows that branch's own runs (including its merge queue); pull-request head
+    // branches are gated per PR and are not runs of the line itself.
+    const line = currentLine(STATE.snap), every = e2eRuns();
+    const all = line?.ref ? every.filter((r) => r.branch === line.ref || r.branch.startsWith(`gh-readonly-queue/${line.ref}/`)) : every;
     if (!STATE.e2e || !all.length) {
-      const why = !STATE.snap ? '暂无数据' : !STATE.e2e ? '尚未读取到 E2E 执行记录' : '当前分支线在产物保留期内没有 e2e-results 执行记录';
+      const others = every.length - all.length;
+      const why = !STATE.snap ? '暂无数据' : !STATE.e2e ? '尚未读取到 E2E 执行记录'
+        : others ? `${line?.ref || '当前分支线'} 分支自身在产物保留期内没有 e2e-results 执行记录（另有 ${n(others)} 次来自其他分支的 PR 运行，不计入本分支线）`
+        : '当前分支线在产物保留期内没有 e2e-results 执行记录';
       return wrap(sectionHead('E2E 质量看板', '按次展示 e2e-results 产物的严格通过率、失败 / 重试用例与逐用例矩阵') + `<div class="card ue2e-empty-card"><h3>等待 E2E 执行记录</h3><p class="muted">${esc(why)}。看板读取 <code>data/e2e/index.json</code>，支持逐次通过率趋势、新增退化识别、失败 / 重试通过分列和用例 × 运行矩阵；在此之前先展示产物用例计数。</p></div>` + testsInventoryTiles(d));
     }
     const branches = [...new Set(all.map((r) => r.branch).filter(Boolean))];
