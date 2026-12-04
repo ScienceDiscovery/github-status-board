@@ -1041,10 +1041,12 @@
   }
   function e2eCaseGroups() {
     const groups = new Map();
+    // Slices shown in the case matrix above are not listed again in the execution history.
+    const shown = e2eBoardSlices();
     for (const record of e2eRecords()) {
       const doc = STATE.e2eSteps[e2eDataKey(record)];
       for (const slice of doc?.slices || []) {
-        if (typeof slice?.slice !== 'string' || !Array.isArray(slice.cases)) continue;
+        if (typeof slice?.slice !== 'string' || !Array.isArray(slice.cases) || shown.has(slice.slice)) continue;
         for (const [position, c] of slice.cases.entries()) {
           if (!c || typeof c.title !== 'string' || !E2E_ORDER.includes(c.status)) continue;
           const file = typeof c.file === 'string' ? c.file : '';
@@ -1083,7 +1085,9 @@
   function e2eHistoryContent() {
     const groups = e2eCaseGroups(), filter = STATE.e2eFilter, records = e2eRecords();
     const count = groups.reduce((sum, g) => sum + g.cases.length, 0);
-    let html = sectionHead('E2E 执行记录', `${n(groups.length)} 个类别 · ${n(count)} 个用例 · 保留期内的执行历史`);
+    // Every retained slice is already in the matrix: the section and its jump button are omitted.
+    if (STATE.e2e && !count) return '';
+    let html = sectionHead('E2E 执行记录', `${n(groups.length)} 个类别 · ${n(count)} 个用例 · 未在上方矩阵展示的执行历史`);
     if (!STATE.e2e) return html + `<div class="card">${empty('尚未读取到 E2E 执行记录')}</div>`;
     const options = ['', ...E2E_ORDER].map(k => `<option value="${k}"${filter.status === k ? ' selected' : ''}>${k ? `最新${E2E_NAME[k]}` : '全部结果'}</option>`).join('');
     html += `<div class="filters e2e-filters"><select data-e2e-filter="status" aria-label="按最新结果筛选">${options}</select><input type="search" data-e2e-filter="q" value="${esc(filter.q)}" placeholder="搜索类别、用例、文件" aria-label="搜索用例"></div>`;
@@ -1104,14 +1108,15 @@
     if (!visible.length && !loading) html += empty(count ? '没有符合条件的用例' : '该分支线暂时没有可展示的用例执行历史');
     return html;
   }
-  const e2eRecordsSection = () => `<div id="e2e-records">${e2eHistoryContent()}</div>`;
   function renderE2EHistory() {
     const box = $('#e2e-records');
     if (!box) return;
     // Step documents feed both the timeline below and the quality board above it.
     rerenderUiE2e();
     const focus = document.activeElement, key = focus?.dataset?.e2eFilter, pos = focus?.selectionStart;
-    box.innerHTML = e2eHistoryContent();
+    const content = e2eHistoryContent();
+    box.innerHTML = content;
+    document.querySelector('[data-ue2e-jump="e2e-records"]')?.toggleAttribute('hidden', !content);
     if (returnFocus.e2ePending && STATE.tab === 'tests') {
       const target = [...box.querySelectorAll('[data-e2e-case]')]
         .find((item) => item.dataset.e2eCase === returnFocus.e2eKey);
@@ -1324,6 +1329,43 @@
         branch: record.branch || run?.branch || '', sha: record.sha || run?.sha || '', event: record.event || run?.event || '',
         url: record.run_url || run?.url || '', durationS: run?.duration_s ?? null };
     }).sort((a, b) => (Date.parse(b.record.created_at || '') - Date.parse(a.record.created_at || '')) || Number(b.record.artifact_id) - Number(a.record.artifact_id));
+  }
+  const e2eHasData = (r) => r && r.totals.tests > 0;
+  // Runs of the quality board: a branch line shows that branch's own runs (including its merge
+  // queue); pull-request head branches are gated per PR and are not runs of the line itself.
+  function e2eBoardModel() {
+    const view = STATE.uiE2eView, line = currentLine(STATE.snap), every = e2eRuns();
+    const all = line?.ref ? every.filter((r) => r.branch === line.ref || r.branch.startsWith(`gh-readonly-queue/${line.ref}/`)) : every;
+    const branches = [...new Set(all.map((r) => r.branch).filter(Boolean))];
+    const branchCounts = new Map();
+    for (const r of all) if (r.branch) branchCounts.set(r.branch, (branchCounts.get(r.branch) || 0) + 1);
+    view.branches = Array.isArray(view.branches) ? view.branches.filter((b) => branches.includes(b)) : [];
+    const selected = new Set(view.branches);
+    const branchRuns = selected.size ? all.filter((r) => selected.has(r.branch)) : all;
+    const days = [...new Set(branchRuns.map((r) => r.day))];
+    const range = Number(view.range) || 0;
+    const allowed = range > 0 ? new Set(days.slice(0, range)) : null;
+    const withCases = (run) => ({ ...run, cases: run && STATE.e2eSteps[e2eDataKey(run.record)] ? e2eRunCases(run.record) : null,
+      qualityCases: new Map((run?.quality?.cases || []).map((q) => [`${q.title}|${q.file || ''}`, q])) });
+    const desc = branchRuns.filter((r) => !allowed || allowed.has(r.day)).map(withCases);
+    if (view.runId && !branchRuns.some((r) => String(r.record.artifact_id) === String(view.runId))) view.runId = '';
+    const picked = view.runId ? branchRuns.find((r) => String(r.record.artifact_id) === String(view.runId)) : null;
+    const current = withCases(picked || desc.find(e2eHasData) || branchRuns.find(e2eHasData) || desc[0] || branchRuns[0]);
+    const idx = desc.findIndex((r) => ue2eIsCurrent(r, current));
+    const prev = (idx >= 0 ? desc.slice(idx + 1) : []).find(e2eHasData) || null;
+    const diff = e2eAnalyze(current, prev, desc);
+    diff.prev = prev;
+    return { line, every, all, branches, branchCounts, branchRuns, days, desc, current, prev, diff,
+      loading: desc.filter((r) => STATE.e2eLoading.has(e2eDataKey(r.record))).length,
+      unreadable: desc.filter((r) => STATE.e2eErrors.has(e2eDataKey(r.record))).length };
+  }
+  // Slice names drawn as columns of the case matrix.
+  function e2eBoardSlices() {
+    const names = new Set();
+    for (const run of e2eBoardModel().desc.slice(0, 14)) {
+      for (const slice of STATE.e2eSteps[e2eDataKey(run.record)]?.slices || []) if (typeof slice?.slice === 'string') names.add(slice.slice);
+    }
+    return names;
   }
   function e2eRunCases(record) {
     const cases = new Map();
@@ -1706,11 +1748,8 @@
   function uiE2eSection(d) {
     const view = STATE.uiE2eView;
     const wrap = (body) => `<div id="ui-e2e" data-ui-e2e class="ue2e-section">${body}</div>`;
-    const hasData = (r) => r && r.totals.tests > 0;
-    // A branch line shows that branch's own runs (including its merge queue); pull-request head
-    // branches are gated per PR and are not runs of the line itself.
-    const line = currentLine(STATE.snap), every = e2eRuns();
-    const all = line?.ref ? every.filter((r) => r.branch === line.ref || r.branch.startsWith(`gh-readonly-queue/${line.ref}/`)) : every;
+    const hasData = e2eHasData;
+    const { line, every, all, branches, branchCounts, branchRuns, days, desc, current, prev, diff, loading, unreadable } = e2eBoardModel();
     if (!STATE.e2e || !all.length) {
       const others = every.length - all.length;
       const why = !STATE.snap ? '暂无数据' : !STATE.e2e ? '尚未读取到 E2E 执行记录'
@@ -1718,27 +1757,7 @@
         : '当前分支线在产物保留期内没有 e2e-results 执行记录';
       return wrap(sectionHead('E2E 质量看板', '按次展示 e2e-results 产物的严格通过率、失败 / 重试用例与逐用例矩阵') + `<div class="card ue2e-empty-card"><h3>等待 E2E 执行记录</h3><p class="muted">${esc(why)}。看板读取 <code>data/e2e/index.json</code>，支持逐次通过率趋势、新增退化识别、失败 / 重试通过分列和用例 × 运行矩阵；在此之前先展示产物用例计数。</p></div>` + testsInventoryTiles(d));
     }
-    const branches = [...new Set(all.map((r) => r.branch).filter(Boolean))];
-    const branchCounts = new Map();
-    for (const r of all) if (r.branch) branchCounts.set(r.branch, (branchCounts.get(r.branch) || 0) + 1);
-    view.branches = Array.isArray(view.branches) ? view.branches.filter((b) => branches.includes(b)) : [];
     const selected = new Set(view.branches);
-    const branchRuns = selected.size ? all.filter((r) => selected.has(r.branch)) : all;
-    const days = [...new Set(branchRuns.map((r) => r.day))];
-    const range = Number(view.range) || 0;
-    const allowed = range > 0 ? new Set(days.slice(0, range)) : null;
-    const withCases = (run) => ({ ...run, cases: run && STATE.e2eSteps[e2eDataKey(run.record)] ? e2eRunCases(run.record) : null,
-      qualityCases: new Map((run?.quality?.cases || []).map((q) => [`${q.title}|${q.file || ''}`, q])) });
-    const desc = branchRuns.filter((r) => !allowed || allowed.has(r.day)).map(withCases);
-    if (view.runId && !branchRuns.some((r) => String(r.record.artifact_id) === String(view.runId))) view.runId = '';
-    const picked = view.runId ? branchRuns.find((r) => String(r.record.artifact_id) === String(view.runId)) : null;
-    const current = withCases(picked || desc.find(hasData) || branchRuns.find(hasData) || desc[0] || branchRuns[0]);
-    const idx = desc.findIndex((r) => ue2eIsCurrent(r, current));
-    const prev = (idx >= 0 ? desc.slice(idx + 1) : []).find(hasData) || null;
-    const diff = e2eAnalyze(current, prev, desc);
-    diff.prev = prev;
-    const loading = desc.filter((r) => STATE.e2eLoading.has(e2eDataKey(r.record))).length;
-    const unreadable = desc.filter((r) => STATE.e2eErrors.has(e2eDataKey(r.record))).length;
     const t = current.totals;
     const status = !t.tests ? badge('未产出用例数据', 'bad') : t.failed ? badge(`存在 ${n(t.failed)} 个失败用例`, 'bad') : t.flaky ? badge(`存在 ${n(t.flaky)} 个重试通过`, 'warn') : badge('全部通过', 'good');
     const branchBar = branches.length > 1 ? `<div class="ue2e-branch-bar" role="group" aria-label="分支筛选（可多选）">
@@ -1805,12 +1824,13 @@
   function renderTests(sec, line) {
     const d = sec?.data;
     let html = sectionState(sec, 'E2E');
+    const history = e2eHistoryContent();
     html += `<nav class="ue2e-jump-nav" aria-label="E2E 页面分区导航">
       <button type="button" data-ue2e-jump="ui-e2e">E2E 趋势</button>
       <button type="button" data-ue2e-jump="ui-e2e-issues">问题与回退</button>
       <button type="button" data-ue2e-jump="ui-e2e-matrix">用例矩阵</button>
       <button type="button" data-ue2e-jump="ui-e2e-runs">逐次概览</button>
-      <button type="button" data-ue2e-jump="e2e-records">E2E 执行记录</button>
+      <button type="button" data-ue2e-jump="e2e-records"${history ? '' : ' hidden'}>E2E 执行记录</button>
       <button type="button" data-ue2e-jump="legacy-summary">用例执行表</button>
       <button type="button" data-ue2e-jump="legacy-real-e2e">Real E2E 评分</button>
       <button type="button" data-ue2e-jump="legacy-test-assets">测试资产分布</button>
@@ -1818,7 +1838,7 @@
     html += uiE2eSection(d);
     if (!d) return html;
     const tree = d.tree;
-    html += e2eRecordsSection();
+    html += `<div id="e2e-records">${history}</div>`;
     html += `<div id="legacy-summary">${summaryTables(d.summary_tables ?? d.executed, d.summary_table_history)}</div>`;
     html += `<div id="legacy-real-e2e">${realScoresSection(d.executed, d.score_history, d.score_runs, d.mock_real_e2e, d.local_artifact_preview, d.score_report)}</div>`;
     html += taggedSection(d.tagged, line);
