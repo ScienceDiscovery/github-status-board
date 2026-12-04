@@ -812,6 +812,19 @@ td.nowrap { white-space: nowrap; }
 .ue2e-mark.warn { background: var(--warning); color: #222; }
 .ue2e-mark.skipped { background: var(--muted); }
 .ue2e-empty-card h3 { font-size: 14px; }
+.ue2e-empty-card .empty { text-align: left; }
+.ue2e-charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ue2e-charts-grid > .card { min-width: 0; }
+.ue2e-y-left { fill: var(--s1); }
+.ue2e-y-right { fill: var(--s3); }
+.ue2e-dot-ai { fill: var(--s1); stroke: var(--surface); stroke-width: 1.6; }
+.ue2e-dot-ai.regressed { fill: var(--critical); }
+.ue2e-area-ai { fill: var(--s1); opacity: 0.12; }
+.ue2e-line-ai { fill: none; stroke: var(--s1); stroke-width: 2.3; stroke-linejoin: round; stroke-linecap: round; }
+.ue2e-line-cp { fill: none; stroke: var(--s3); stroke-width: 1.8; stroke-dasharray: 5 3; stroke-linejoin: round; }
+.ue2e-dot-cp { fill: var(--s3); stroke: var(--surface); stroke-width: 1.4; }
+.ue2e-ai { color: var(--s1); font-weight: 600; }
+@media (max-width: 1100px) { .ue2e-charts-grid { grid-template-columns: 1fr; } }
 @media (max-width: 700px) {
   .ue2e-matrix-table .ue2e-sc-col { min-width: 210px; max-width: 240px; }
 }

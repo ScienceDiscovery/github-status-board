@@ -345,7 +345,19 @@ def records_zip(ident):
         archive.writestr(prefix+journey_dir+'/report.html',html)
         for name in shots:
             archive.writestr(prefix+journey_dir+'/'+name,png)
-        # Another slice without HTML must still show cases, with a GitHub fallback.
+        # AI judge rows ride beside the Playwright reports; failing cases score lower and
+        # keep their failed checkpoints, so the board has a quality trend to draw.
+        base={7001:8.6,7003:8.9,7004:7.9,7005:8.2,7006:6.4}.get(ident,8.0)
+        rows=[]
+        for offset,spec in enumerate(specs):
+            status=spec['tests'][0]['status'];broken=status in('unexpected','flaky')
+            rows.append(dict(title=spec['title'],file=spec.get('file','journey-first-run.spec.ts'),score=round(base-offset*0.4-(1.5 if status=='unexpected' else 0.3 if broken else 0),2),
+                             verdict='fail' if status=='unexpected' else 'pass' if not broken else 'warn',
+                             checkpoints=[dict(name='控制台可打开',status='passed'),dict(name='运行记录可追溯',status='failed' if status=='unexpected' else 'passed')]))
+        archive.writestr(prefix+'test-results/quality.json',json.dumps({'cases':rows}))
+        # Another slice without HTML must still show cases, with a GitHub fallback; its
+        # scores arrive as run aggregates instead of rows.
+        archive.writestr('mocked-literature/e2e/test-results/quality.json',json.dumps({'ai':{'avg':7.5,'scored':2,'total':2},'checkpoints':{'passed':4,'total':4}}))
         archive.writestr('mocked-literature/e2e/test-results/results.json',json.dumps({'suites':[{'specs':[
             dict(title='文献查询完成后显示引用来源',tests=[dict(status='expected',results=[dict(status='passed',steps=[step('查询文献',120)])])]),
             dict(title=case['title'],file=case['file'],tests=[dict(status='expected',results=[dict(status='passed',duration=100)])])]}]}))
