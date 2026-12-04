@@ -579,13 +579,13 @@ class CollectionIsolationTests(unittest.TestCase):
         import publish
         from gsb.sync import Budget
 
-        source = Source([artifact(101, 901, size=80 * 1024 * 1024 + 1), artifact(102, 902)])
+        source = Source([artifact(101, 901, size=e2e_records.ARTIFACT_BYTES + 1), artifact(102, 902)])
         sync = SimpleNamespace(gh=Budget(source), repo=REPO, now=NOW, cfg=SimpleNamespace(artifact_max_bytes=200 * 1024 * 1024))
         with tempfile.TemporaryDirectory() as root, patch.object(publish, 'ROOT', Path(root)), \
              patch.object(source, 'download_artifact', wraps=source.download_artifact) as download:
             result = publish.e2e_run_records(sync, snapshot(901, 902))
         self.assertEqual(source.downloads, [102])
-        self.assertEqual(download.call_args.kwargs['max_bytes'], 80 * 1024 * 1024)
+        self.assertEqual(download.call_args.kwargs['max_bytes'], e2e_records.ARTIFACT_BYTES)
         records = {r['artifact_id']: r for r in json.loads(result.files[e2e_records.INDEX])['records']}
         self.assertEqual(records[101]['status'], 'too_large')
 
