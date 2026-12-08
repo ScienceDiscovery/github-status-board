@@ -34,7 +34,17 @@ def slim_for_pages(doc: dict | None, *, target_bytes: int = TARGET_BYTES) -> dic
     if not isinstance(doc, dict):
         return {}
     out = copy.deepcopy(doc)
-    notes = []
+    prev_limits = out.get("limits")
+    prev_notes = []
+    if isinstance(prev_limits, dict):
+        prev_limits.pop("snapshot_bytes", None)
+        prev_limits.pop("snapshot_target_bytes", None)
+        old_notes = prev_limits.pop("snapshot_slim", None)
+        if isinstance(old_notes, list):
+            prev_notes = [n for n in old_notes if isinstance(n, str)]
+        if not prev_limits:
+            out.pop("limits", None)
+    notes = list(prev_notes)
     _slim_ci_lanes(out, notes)
     _slim_work_items(out, notes)
     _slim_tests_tree((out.get("sections") or {}).get("tests"), keep_sources=True, notes=notes)
