@@ -22,7 +22,7 @@ PARSER_VERSION = 6
 # never attached perf-metrics-* (those artifact IDs were never in inspected).
 PERF_INGEST_VERSION = 1
 PERF_BACKFILL_LIMIT = 40
-PERF_PENDING_SLOTS = 8
+PERF_PENDING_SLOTS = 12
 
 
 def stamp(value):
@@ -393,6 +393,13 @@ class Sync:
             # Give the backfill at least one full inspection even if after>=2 before.
             job["after"] = 0
 
+    @staticmethod
+    def _run_id_desc(key):
+        try:
+            return -int(str(key).split(":")[1].split("-")[0])
+        except (IndexError, ValueError):
+            return 0
+
     def pending(self, count=30, priority=(), only_priority=False):
         ready = [(key, value) for key, value in self.state["pending"].items() if value["due"] <= stamp(self.now) and (not only_priority or key in priority)]
         # A run's status changes only through this queue: the run lists are read by
@@ -400,7 +407,10 @@ class Sync:
         # notified ones, so a backlog of completed runs (or a budget that runs out
         # downloading their reports) cannot keep a finished workflow showing as running.
         running = [] if only_priority else sorted((item for item in ready if item[0] not in priority and self.in_flight(item[0])), key=lambda item: (item[1]["due"], item[0]))
-        urgent = ([item for item in ready if item[0] in priority] + running)[:count]
+        # Newest run ids first so recent Package/CI perf-metrics-* are not starved by
+        # ancient pending keys that happen to share the priority set.
+        prioritized = sorted((item for item in ready if item[0] in priority), key=lambda item: self._run_id_desc(item[0]))
+        urgent = (prioritized + running)[:count]
         urgent_keys = {key for key, _ in urgent}
         remaining = count - len(urgent)
         # Prioritize recent Nightly / Release gate runs ahead of high-frequency PR / merge-queue runs
@@ -498,9 +508,10 @@ class Sync:
 
     def pending_perf(self, count=PERF_PENDING_SLOTS):
         """Spend budget on desktop perf ingest before the rest of the cycle burns it."""
-        keys = {key for key in self.state["pending"] if self.needs_perf_ingest(key)}
+        keys = sorted((key for key in self.state["pending"] if self.needs_perf_ingest(key)),
+                      key=self._run_id_desc)
         if keys:
-            self.pending(count=count, priority=keys, only_priority=True)
+            self.pending(count=count, priority=set(keys[: max(count, 40)]), only_priority=True)
 
     def collect(self, changed_runs=()):
         self.changed_jobs = []
