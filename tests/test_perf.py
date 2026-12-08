@@ -317,6 +317,84 @@ class PerfBackfillQueueTests(unittest.TestCase):
         self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
 
 
+
+    def test_late_perf_ingest_after_runs_flip_completed(self):
+        """Package still in_progress at early pending_perf must be ingested after runs()."""
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        # Burn the shared budget so a trailing details pass would skip this key.
+        sync.gh.left = 0
+        row = {
+            "id": 47990878012, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+            "branch": "backend/hyperbot", "sha": "0" * 40, "created_at": stamp(self.NOW - timedelta(hours=1)),
+            "updated_at": stamp(self.NOW - timedelta(minutes=10)), "url": "https://example/47990878012",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        sync.history.put("runs", row)
+        seen = []
+
+        def details(_gh, _cfg, run, **_kw):
+            seen.append(run["id"])
+            run.update(reports_status="partial", jobs_status="available",
+                       jobs=[{"name": "Gate / Windows desktop installer", "status": "completed",
+                              "conclusion": "success", "url": "", "failed_steps": []}],
+                       tests=[{"artifact_id": 9, "name": "perf-metrics-windows-x64-01db2b8c", "counts": None,
+                               "status": "available",
+                               "perf": {"machine": "windows-latest-x64", "rows": [
+                                   {"component": "shell-boot", "metric": "first", "durationMs": 3186,
+                                    "verdict": "ok"},
+                                   {"component": "agent-ready", "metric": "first", "durationMs": None,
+                                    "verdict": "hang"}]}}])
+            return run
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.late_perf_ingest()
+        self.assertEqual(seen, [47990878012])
+        stored = sync.history.get("runs", "47990878012-1")
+        self.assertTrue(any(t.get("perf") for t in stored.get("tests") or []))
+        self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
+        # Shared budget stays exhausted; the reserved phase must not refill it.
+        self.assertEqual(sync.gh.left, 0)
+
+    def test_pending_perf_prefers_package_over_newer_ci_dispatch(self):
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        package = {
+            "id": 47990878012, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+            "branch": "backend/hyperbot", "sha": "a" * 40, "created_at": stamp(self.NOW - timedelta(hours=2)),
+            "updated_at": stamp(self.NOW - timedelta(hours=1)), "url": "https://example/47990878012",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        newer_ci = {
+            "id": 47999358808, "attempt": 1, "name": "CI", "workflow_id": 2, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+            "branch": "main", "sha": "b" * 40, "created_at": stamp(self.NOW - timedelta(minutes=5)),
+            "updated_at": stamp(self.NOW - timedelta(minutes=1)), "url": "https://example/47999358808",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        for row in (package, newer_ci):
+            sync.history.put("runs", row)
+            sync.state["pending"][f"run:{row['id']}-1"] = {"due": stamp(self.NOW), "tries": 0}
+        seen = []
+
+        def details(_gh, _cfg, run, **_kw):
+            seen.append(run["id"])
+            run.update(reports_status="missing", jobs_status="available", jobs=[], tests=[])
+            return run
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending_perf(count=1)
+        self.assertEqual(seen, [47990878012])
+
     def test_pending_perf_prefers_newest_run_ids(self):
         from gsb.sync import stamp
         from datetime import timedelta
