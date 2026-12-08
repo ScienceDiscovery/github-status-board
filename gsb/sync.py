@@ -217,7 +217,7 @@ class Sync:
         # A list response is metadata, never evidence that previously parsed
         # metrics disappeared. Keep them across expiration and transient errors.
         if old:
-            for field in ("tests", "jobs", "coverage", "coverage_summaries", "reports_status", "metrics_version", "perf_ingest_version", "inspected_at", "inspected"):
+            for field in ("tests", "jobs", "coverage", "coverage_summaries", "reports_status", "metrics_version", "perf_ingest_version", "perf_open", "inspected_at", "inspected"):
                 if field in old:
                     row[field] = old[field]
         self.history.put("runs", row)
@@ -344,6 +344,11 @@ class Sync:
         return False
 
     @staticmethod
+    def unfinished_package(row):
+        """Package workflow run that GitHub has not reported as completed."""
+        return bool(row) and row.get("status") != "completed" and "package" in str(row.get("name") or "").lower()
+
+    @staticmethod
     def has_perf_metrics(row):
         return any(isinstance(t.get("perf"), dict) and t.get("perf", {}).get("rows") for t in row.get("tests") or [])
 
@@ -355,11 +360,20 @@ class Sync:
         return bool(row) and self._needs_perf_ingest_row(row)
 
     def _needs_perf_ingest_row(self, row):
-        if not row or row.get("status") != "completed":
+        if not row:
             return False
+        if row.get("status") != "completed":
+            # A Package still queued / in progress can already have uploaded some
+            # platform perf-metrics-* (e.g. Linux binary jobs finish while the
+            # Windows installer job is still running). Read those now; the pass is
+            # repeated once the run completes (perf_open) so later platforms land.
+            return self.unfinished_package(row)
         if (row.get("perf_ingest_version") or 0) >= PERF_INGEST_VERSION:
             return False
-        if self.has_perf_metrics(row):
+        # perf_open: this run was inspected for perf while still running, so the
+        # artifacts seen then are not the whole run. Look again after completion
+        # even when some perf-metrics were already ingested.
+        if self.has_perf_metrics(row) and not row.get("perf_open"):
             return False
         if self.desktop_installer_ran(row):
             return True
@@ -476,7 +490,13 @@ class Sync:
                 # Artifact list was read with the current perf ingest rules; do not
                 # keep requeueing this desktop run even when no perf-metrics existed.
                 if row.get("reports_status") != "unavailable":
-                    row["perf_ingest_version"] = PERF_INGEST_VERSION
+                    if row.get("status") == "completed":
+                        row["perf_ingest_version"] = PERF_INGEST_VERSION
+                        row.pop("perf_open", None)
+                    elif self.unfinished_package(row):
+                        # Only a provisional pass: artifacts of jobs still running
+                        # (or uploaded later) must be picked up after completion.
+                        row["perf_open"] = True
                 # Inspection time is internal progress, not a reason to deploy.
                 self.history.put("runs", row)
                 if kind == "attempt":

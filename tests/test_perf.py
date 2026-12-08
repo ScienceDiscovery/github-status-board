@@ -119,8 +119,6 @@ class PerfIngestTests(unittest.TestCase):
         self.assertTrue(parsed["rows"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PerfBackfillQueueTests(unittest.TestCase):
@@ -437,3 +435,79 @@ class PerfBackfillQueueTests(unittest.TestCase):
             sync.pending_perf(count=4)
         self.assertIn(47863931278, seen[:4])
         self.assertEqual(seen[0], 47863931278)
+
+    def test_unfinished_package_ingests_linux_perf_and_rechecks_after_completion(self):
+        """Package 48001338203: Linux perf-metrics uploaded while Windows job still running."""
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        created = stamp(self.NOW - timedelta(minutes=30))
+        updated = stamp(self.NOW - timedelta(minutes=20))
+        sha = "0" * 40
+        row = {
+            "id": 48001338203, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "in_progress", "conclusion": None,
+            "branch": "backend/hyperbot", "sha": sha, "created_at": created,
+            "started_at": created, "updated_at": updated, "url": "https://example/48001338203",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        sync.history.put("runs", row)
+        sync.state["pending"]["run:48001338203-1"] = {"due": stamp(self.NOW - timedelta(minutes=1)), "tries": 0}
+        self.assertTrue(sync.needs_perf_ingest("run:48001338203-1"))
+        platforms = ["linux-x64"]
+        raw_state = {"status": "in_progress", "conclusion": None}
+
+        def gh_get(path, params=None):
+            if "/actions/runs/48001338203/attempts/" in path:
+                return {
+                    "id": 48001338203, "name": "Package", "workflow_id": 1, "event": "workflow_dispatch",
+                    "status": raw_state["status"], "conclusion": raw_state["conclusion"],
+                    "head_branch": "backend/hyperbot", "head_sha": sha,
+                    "created_at": created, "run_started_at": created, "updated_at": updated,
+                    "html_url": "https://example/48001338203", "run_attempt": 1,
+                    "display_title": "Package", "pull_requests": [],
+                    "head_repository": {"full_name": self.REPO},
+                }
+            return {"created_at": "2026-01-01T00:00:00Z", "html_url": f"https://github.com/{self.REPO}",
+                    "default_branch": "main", "private": False, "visibility": "public"}
+
+        sync.gh.get = gh_get
+
+        def details(_gh, _cfg, run, **_kw):
+            run.update(reports_status="partial", jobs_status="available",
+                       tests=[{"artifact_id": i, "name": f"perf-metrics-{m}-054f8e05", "counts": None,
+                               "status": "available",
+                               "perf": {"machine": m, "rows": [
+                                   {"component": "installer", "metric": "size", "durationMs": 489.6}]}}
+                              for i, m in enumerate(platforms, 1)])
+            return run
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending_perf()
+        stored = sync.history.get("runs", "48001338203-1")
+        self.assertTrue(sync.has_perf_metrics(stored))
+        self.assertTrue(stored.get("perf_open"))
+        self.assertNotEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
+        # Still running: keep polling for more platform artifacts.
+        self.assertTrue(sync.needs_perf_ingest("run:48001338203-1"))
+
+        # Run completes and a Windows artifact appears afterwards.
+        raw_state["status"] = "completed"
+        raw_state["conclusion"] = "success"
+        platforms.append("windows-latest-x64")
+        sync.state["pending"]["run:48001338203-1"] = {"due": stamp(sync.now), "tries": 0, "after": 0}
+        self.assertTrue(sync.needs_perf_ingest("run:48001338203-1"))
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending_perf()
+        stored = sync.history.get("runs", "48001338203-1")
+        machines = {t["perf"]["machine"] for t in stored["tests"] if t.get("perf")}
+        self.assertEqual(machines, {"linux-x64", "windows-latest-x64"})
+        self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
+        self.assertFalse(stored.get("perf_open"))
+        self.assertFalse(sync.needs_perf_ingest("run:48001338203-1"))
+
+
+if __name__ == "__main__":
+    unittest.main()
