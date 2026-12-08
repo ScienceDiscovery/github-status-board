@@ -25,7 +25,8 @@
     { "key": "legacy", "ref": "legacy", "historical_refs": [
       { "ref": "main", "before": "2026-09-27T00:00:00Z" }
     ] },
-    { "key": "release", "ref": "releases/v0.3.0.beta" }
+    { "key": "release", "ref": "releases/v0.3.0.beta" },
+    { "key": "backend-hyperbot", "ref": "backend/hyperbot" }
   ],
   "deployments": {
     "openJiuwen-ai/sciencediscovery": {
