@@ -5,6 +5,7 @@ from pathlib import Path
 from gsb.board import BoardStore, priority_from_labels
 from gsb.collectors import parse_target_completion_date
 from gsb.config import Config
+from gsb.snapshot_slim import slim_for_pages
 
 
 class BoardLabelPriorityTests(unittest.TestCase):
@@ -127,6 +128,22 @@ class BoardLabelPriorityTests(unittest.TestCase):
             by_id = {item["id"]: item for item in board["items"]}
             self.assertEqual(by_id["issue:20"]["target_completion_date"], "2026-12-08")
             self.assertEqual(by_id["issue:21"]["target_completion_date"], "2026-12-09")
+
+    def test_slim_for_pages_preserves_open_issues_despite_many_recent_prs(self):
+        prs = [
+            {"id": f"pr:{n}", "kind": "pr", "state": "closed", "number": n, "updated_at": "2026-12-08T12:00:00Z"}
+            for n in range(1, 141)
+        ]
+        open_issues = [
+            {"id": f"issue:{n}", "kind": "issue", "state": "open", "number": n, "assignees": ["zhaochen39"], "updated_at": "2026-11-01T00:00:00Z"}
+            for n in range(1, 151)
+        ]
+        doc = {"board": {"items": prs + open_issues}, "sections": {"issues": {"data": {"items": open_issues}}}}
+        slim = slim_for_pages(doc)
+        kept_open = [i for i in slim["board"]["items"] if i["kind"] == "issue" and i["state"] == "open"]
+        kept_prs = [i for i in slim["board"]["items"] if i["kind"] == "pr"]
+        self.assertEqual(len(kept_open), 150)
+        self.assertEqual(len(kept_prs), 120)
 
 
 if __name__ == "__main__":

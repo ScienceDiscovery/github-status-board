@@ -241,7 +241,7 @@ def build_snapshot(sync):
     for kind, data in (("issues", issues), ("prs", prs)):
         data["trend"] = daily_trend(history.aggregate, kind, stamp(sync.now)[:10],
                                     complete=progress["backfill"].get(kind, {}).get("complete", False))
-    issues["items"] = issues["items"][:200]
+    issues["items"] = issues["items"][:500]
     issues["closed_recent"] = issues["closed_recent"][:100]
     prs["items"] = prs["items"][:200]
 

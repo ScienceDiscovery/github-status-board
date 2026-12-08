@@ -14,10 +14,11 @@ TARGET_BYTES = 3 * 1024 * 1024
 HARD_BYTES = 4 * 1024 * 1024
 
 MAX_RUNS_PER_DAY = 20
-MAX_ISSUE_ITEMS = 80
+MAX_ISSUE_ITEMS = 500
 MAX_CLOSED_RECENT = 25
 MAX_PR_ITEMS = 40
 MAX_QUALITY_RUNS = 24
+MAX_BOARD_OPEN_ISSUES = 500
 MAX_BOARD_ITEMS = 120
 MAX_BODY = 1200
 MAX_SCORE_POINTS = 12
@@ -276,8 +277,29 @@ def _slim_board(doc, notes):
     if not isinstance(board, dict):
         return
     items = board.get("items")
-    if isinstance(items, list) and len(items) > MAX_BOARD_ITEMS:
-        board["items"] = items[:MAX_BOARD_ITEMS]
+    if not isinstance(items, list):
+        return
+    # Keep open issues in their own quota so active PRs/closed items never evict them.
+    kept = []
+    open_issue_count = 0
+    other_count = 0
+    capped = False
+    for item in items:
+        is_open_issue = isinstance(item, dict) and item.get("kind") == "issue" and item.get("state") == "open"
+        if is_open_issue:
+            if open_issue_count < MAX_BOARD_OPEN_ISSUES:
+                kept.append(item)
+                open_issue_count += 1
+            else:
+                capped = True
+        else:
+            if other_count < MAX_BOARD_ITEMS:
+                kept.append(item)
+                other_count += 1
+            else:
+                capped = True
+    if capped:
+        board["items"] = kept
         notes.append("board-items-capped")
 
 
