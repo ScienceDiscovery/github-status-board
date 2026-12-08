@@ -3675,7 +3675,7 @@
     html += sectionHead('性能六指标看板', '桌面端全生命周期看护（①安装包 · ②安装时长 · ③首次初始化 · ④热启动 · ⑤首对话 · ⑥卸载残留）· 同机位趋势严格隔离');
 
     if (!realPerf) {
-      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 Nightly / Release 门禁上传 <code>perf-metrics</code> 产物（含 <code>size.json</code> / <code>install.json</code> / <code>sessions.json</code> / <code>uninstall.json</code>）后，将自动切换为真实实测数据。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
+      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 CI 上传 <code>perf-metrics</code> 或 <code>perf-metrics-&lt;平台&gt;-&lt;sha&gt;</code> 产物（如 <code>perf-metrics-macos-arm64-…</code> / <code>perf-metrics-windows-x64-…</code>，含 <code>size.json</code> / <code>install.json</code> / <code>sessions.json</code> / <code>uninstall.json</code>）后，将自动切换为真实实测数据。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
       if (!source) return html;
     }
 

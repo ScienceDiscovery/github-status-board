@@ -1,8 +1,19 @@
 """Parse desktop performance 6-metric artifacts (size / install / sessions / uninstall JSON)."""
 from __future__ import annotations
 
+import io
 import json
+import re
 import zipfile
+
+# CI names desktop perf artifacts perf-metrics or perf-metrics-<platform>-<sha>.
+# perf-smoke-shell-log-* is a log bundle, not metrics.
+PERF_ARTIFACT_NAME = re.compile(r"^perf-metrics(?:-|$)", re.I)
+
+
+def is_perf_artifact(name) -> bool:
+    return bool(PERF_ARTIFACT_NAME.match(str(name or "")))
+
 
 PERF_FILES = ("size.json", "install.json", "sessions.json", "uninstall.json")
 CHAT_COMPONENTS = frozenset({
@@ -92,6 +103,15 @@ def parse_perf_zip(zf: zipfile.ZipFile, names: list[str]) -> dict | None:
     if not rows:
         return None
     return {"machine": machine or "default", "rows": rows}
+
+
+def parse_perf_blob(blob: bytes) -> dict | None:
+    """parse_perf_zip on raw artifact bytes; None when the bytes are not a readable zip."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            return parse_perf_zip(zf, zf.namelist())
+    except (zipfile.BadZipFile, OSError):
+        return None
 
 
 def project_perf(runs: list[dict], limit: int = 30) -> dict | None:

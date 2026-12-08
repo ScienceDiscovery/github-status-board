@@ -14,6 +14,7 @@ from .collectors import Context, collect_issues, collect_prs
 from .config import Config
 from .github import GitHubError
 from .reports import artifact_layer, parse_report_zip
+from .perf import is_perf_artifact, parse_perf_blob
 
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 
@@ -73,10 +74,11 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     summarized = any(COVERAGE_SUMMARY.match(artifact["name"]) for artifact in artifacts)
     for artifact in artifacts:
         name = artifact["name"]
-        if not (REPORT_NAME.search(name) or RAW_COVERAGE.search(name)):
+        perf_artifact = is_perf_artifact(name)
+        if not (REPORT_NAME.search(name) or RAW_COVERAGE.search(name) or perf_artifact):
             continue
         # Coverage summaries hold no test reports; the coverage view reads them once through its store.
-        if COVERAGE_SUMMARY.match(name) or (summarized and not REPORT_NAME.search(name)):
+        if COVERAGE_SUMMARY.match(name) or (summarized and not REPORT_NAME.search(name) and not perf_artifact):
             continue
         if run.get("next_started_at") and artifact.get("created_at", "") >= run["next_started_at"]:
             continue
@@ -88,7 +90,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
             continue
         previous = cached.get(str(artifact["id"]))
         identity = [run["id"], run["attempt"], artifact["id"], artifact.get("digest"), artifact.get("updated_at"), parser_version]
-        if previous and previous.get("counts") is not None and (previous.get("cache_key") == identity or artifact.get("expired")):
+        if previous and (previous.get("counts") is not None or previous.get("perf")) and (previous.get("cache_key") == identity or artifact.get("expired")):
             run["tests"].append(previous)
             continue
         if inspected.get(str(artifact["id"])) == identity:
@@ -102,7 +104,12 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
             try:
                 if artifact.get("size_in_bytes", 0) > cfg.artifact_max_bytes:
                     raise ValueError("artifact over budget")
-                parsed = parse_report_zip(gh.download_artifact(cfg.repo, artifact["id"], max_bytes=cfg.artifact_max_bytes))
+                blob = gh.download_artifact(cfg.repo, artifact["id"], max_bytes=cfg.artifact_max_bytes)
+                if perf_artifact:
+                    perf = parse_perf_blob(blob)
+                    if perf:
+                        entry.update(perf=perf, status="available")
+                parsed = parse_report_zip(blob)
                 if parsed:
                     # Frozen test catalogs are large; callers move them out of the run record.
                     run.setdefault("tagged", []).extend(parsed.get("tagged") or [])
@@ -116,6 +123,7 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                     if parsed.get("tests") is None:
                         if parsed.get("scores"):
                             entry.update(status="available", format="scores")
+                        if parsed.get("scores") or entry.get("perf"):
                             run["tests"].append(entry)
                         inspected[str(artifact["id"])] = identity
                         continue
@@ -125,7 +133,8 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
                         if key in parsed:
                             entry[key] = parsed[key]
                 else:
-                    entry["status"] = "no_counts"
+                    if not entry.get("perf"):
+                        entry["status"] = "no_counts"
                     inspected[str(artifact["id"])] = identity
             except (ValueError, zipfile.BadZipFile) as error:
                 # Over budget or malformed: the same artifact fails the same way, so it is not read again.
@@ -134,14 +143,15 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
             except (GitHubError, OSError, RuntimeError) as error:
                 entry["error"] = getattr(error, "kind", type(error).__name__)
         run["tests"].append(entry)
-    # Deleting/expiring an artifact must not erase previously observed counts.
+    # Deleting/expiring an artifact must not erase previously observed counts or perf.
     for key, previous in cached.items():
-        if previous.get("counts") is not None and not any(str(t["artifact_id"]) == key for t in run["tests"]):
+        if (previous.get("counts") is not None or previous.get("perf")) and not any(str(t["artifact_id"]) == key for t in run["tests"]):
             run["tests"].append(previous)
     if inspected:
         run["inspected"] = inspected
-    if run["tests"]:
-        run["reports_status"] = "available" if all(t["counts"] is not None for t in run["tests"]) else "partial"
+    counted = [t for t in run["tests"] if not (is_perf_artifact(t.get("name")) and t.get("counts") is None)]
+    if counted:
+        run["reports_status"] = "available" if all(t["counts"] is not None for t in counted) else "partial"
     return run
 
 
