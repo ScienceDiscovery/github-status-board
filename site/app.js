@@ -52,7 +52,7 @@
   const loadViews = () => { try { return { issues: 'table', prs: 'table', ...JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') }; } catch (e) { return { issues: 'table', prs: 'table' }; } };
   const loadLine = () => { try { return localStorage.getItem(LINE_KEY); } catch (e) { return null; } };
   const loadCovSort = () => { try { return localStorage.getItem(COV_SORT_KEY) === 'lines' ? 'lines' : 'name'; } catch (e) { return 'name'; } };
-  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
+  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, hyperbotView: { suite: 'ALL', filter: 'all', q: '', caseRaw: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
   const returnParams = new URLSearchParams(location.search);
   const returnFocus = { line: returnParams.get('returnLine'), caseName: returnParams.get('returnCase'), pending: !!returnParams.get('returnCase'),
     e2eKey: returnParams.get('returnE2E'), e2ePending: !!returnParams.get('returnE2E') };
@@ -266,6 +266,7 @@
   // Branch lines: CI, E2E and Coverage show one long-lived branch at a time. PR runs
   // belong to the branch they target; sections hold the default line.
   const visibleLines = (snap) => (snap?.lines || []).filter((line) => {
+    if (line.always_visible) return true;
     const ci = (line.default ? snap.sections : snap.line_sections?.[line.key])?.ci?.data;
     return ci?.lanes?.lanes?.some((lane) => Object.hasOwn(LANE_SOURCE, lane.key) && lane.days.some((day) => day.length));
   });
@@ -3082,12 +3083,12 @@
   }
   // Counts-only tiles for boards that publish artifact totals but no per-case e2e records.
   function testsInventoryTiles(d) {
-    const tree = d?.tree;
+    const tree = d?.tree, inv = Array.isArray(d?.inventory) ? d.inventory : [];
     const ut = d?.executed?.find((e) => e.artifact.startsWith('ut'));
     const e2e = d?.executed?.find((e) => e.layer === 'e2e' && !e.artifact.startsWith('real-e2e-results'));
     return tiles([
       { label: '测试文件（仓库树）', value: n(tree?.total), sub: tree ? `来源 ${esc(d.tree_source)}` : '文件树不可用' },
-      { label: '有测试的包', value: tree ? `${d.inventory.filter((p) => p.tested).length}<small>/ ${d.inventory.length}</small>` : '—', tone: d.inventory.some((p) => !p.tested) ? 'warn' : 'good' },
+      { label: '有测试的包', value: tree && inv.length ? `${inv.filter((p) => p.tested).length}<small>/ ${inv.length}</small>` : '—', tone: inv.length ? (inv.some((p) => !p.tested) ? 'warn' : 'good') : '' },
       { label: 'CI 最近 UT 用例', value: n(ut?.totals?.tests), sub: ut?.totals ? `${n(ut.totals.passed)} 通过 · ${n(ut.totals.failed)} 失败 · ${n(ut.totals.skipped)} 跳过` : ut ? '产物存在但没有解析出用例数' : '无产物', tone: ut?.totals?.failed ? 'bad' : ut?.totals ? 'good' : '' },
       { label: 'CI 最近 E2E 用例', value: n(e2e?.totals?.tests), sub: e2e?.totals ? `${n(e2e.totals.passed)} 通过 · ${n(e2e.totals.failed)} 失败/超时 · ${n(e2e.totals.skipped)} 跳过 · ${n(e2e.totals.flaky)} 重试通过` : e2e ? '产物存在但没有解析出用例数' : '无产物', tone: e2e?.totals?.failed ? 'bad' : e2e?.totals ? 'good' : '' },
     ]);
@@ -3192,11 +3193,321 @@
     }
   }
 
+  // --- backend/hyperbot vs jiuwenswarm (main) 门禁决策对照台（方案 1）---
+  function hbExtractBackendData(td, branchRef) {
+    if (!td) return { hasReal: false, runId: '', createdAt: '', cases: new Map(), delivery: { passed: 0, total: 0 } };
+    const own = (r) => !branchRef || !r?.branch || r.branch === branchRef;
+    const norm100 = (val, hint = '') => {
+      const num = Number(val);
+      if (!Number.isFinite(num) || num < 0) return null;
+      if (hint === 'ratio' || (hint !== 'score100' && num <= 1)) return Math.min(100, num * 100);
+      return Math.min(100, num);
+    };
+    const suiteOf = (raw) => {
+      if (/^da-/i.test(raw)) return { key: 'BiomniBench-DA', tag: 'DA' };
+      if (/^DRB-/i.test(raw)) return { key: 'DeepResearchBench', tag: 'DRB' };
+      if (/^TC-/i.test(raw)) return { key: 'Research Team', tag: 'Team' };
+      if (/^PUCT/i.test(raw)) return { key: 'PUCT Compression', tag: 'PUCT' };
+      return { key: 'Playwright Real', tag: 'Real' };
+    };
+    const parseNum = (v) => {
+      const s = String(v ?? '').trim();
+      if (!s || /^(?:n\/a|na|null|none|[-—])$/i.test(s)) return null;
+      const m = s.match(/-?\d+(?:\.\d+)?/);
+      if (!m) return null;
+      let num = Number(m[0]);
+      if (/k$/i.test(s)) num *= 1e3;
+      else if (/m$/i.test(s)) num *= 1e6;
+      return Number.isFinite(num) ? num : null;
+    };
+    const cases = new Map();
+    const delivery = { passed: 0, total: 0 };
+    let runId = '', createdAt = '';
+    const tables = [...(td.summary_tables || []), ...(td.summary_table_history || [])]
+      .filter((r) => r?.table && own(r) && (r.table?.group?.key || '') !== 'merge')
+      .sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0));
+    const latestTbl = tables[0] || null;
+    if (latestTbl) {
+      runId = String(latestTbl.run_id || '');
+      createdAt = latestTbl.created_at || '';
+      const caseKey = summaryColumn(latestTbl.table, 'case', 'case');
+      const statusKey = summaryColumn(latestTbl.table, 'status', 'status');
+      const scoreKey = summaryColumn(latestTbl.table, 'score', 'score');
+      const durKey = summaryColumn(latestTbl.table, 'duration', 'duration_min');
+      const tokKey = summaryColumn(latestTbl.table, 'total tokens', 'total_tokens');
+      const memKey = summaryColumn(latestTbl.table, 'peak memory', 'peak_memory_gb');
+      for (const row of latestTbl.table.rows || []) {
+        const raw = String(row[caseKey] || '').trim();
+        if (!raw) continue;
+        const st = String(row[statusKey] || '').toLowerCase();
+        delivery.total += 1;
+        if (st === 'passed') delivery.passed += 1;
+        const suite = suiteOf(raw);
+        const rawSc = parseNum(row[scoreKey]);
+        const sc = rawSc != null ? norm100(rawSc, /^PUCT|^DRB-/i.test(raw) ? 'ratio' : 'score100') : null;
+        cases.set(raw, {
+          raw, suite: suite.key, tag: suite.tag, status: st,
+          score: sc, durationMin: parseNum(row[durKey]), tokens: parseNum(row[tokKey]), memoryGb: parseNum(row[memKey]),
+          points: [],
+        });
+      }
+      // Build historical score points from summary_table_history (oldest -> newest)
+      for (const item of [...tables].reverse()) {
+        const cKey = summaryColumn(item.table, 'case', 'case');
+        const sKey = summaryColumn(item.table, 'score', 'score');
+        const dy = beijingParts(item.created_at).day || String(item.created_at || '').slice(0, 10);
+        for (const row of item.table.rows || []) {
+          const raw = String(row[cKey] || '').trim();
+          const entry = cases.get(raw);
+          if (!entry) continue;
+          const v = parseNum(row[sKey]);
+          if (v != null) entry.points.push({ day: dy, score: norm100(v, /^PUCT|^DRB-/i.test(raw) ? 'ratio' : 'score100'), run_id: item.run_id });
+        }
+      }
+    }
+    // Enrich / add from score_history (DRB RACE, TC Judge total, PUCT Held-out)
+    for (const [raw, pts] of Object.entries(td.score_history || {})) {
+      if (!Array.isArray(pts) || !pts.length) continue;
+      const suite = suiteOf(raw);
+      const scoredPts = pts.map((pt) => {
+        const ms = pt?.metrics || [];
+        const pick = ms.find((m) => m.value != null && /race|held-out|judge total|rubric/i.test(m.label || ''))
+          || ms.find((m) => m.value != null && (m.unit === 'ratio' || m.unit === 'score100'));
+        const sc = pick ? norm100(pick.value, pick.unit) : null;
+        return { day: scoreDay(pt.created_at) || String(pt.created_at || '').slice(0, 10), score: sc, run_id: pt.run_id, delivery: pt.delivery, durationMs: pt.duration_ms };
+      }).filter((p) => p.score != null);
+      if (!scoredPts.length) continue;
+      const last = scoredPts.at(-1);
+      if (!runId) { runId = String(last.run_id || ''); createdAt = pts.at(-1)?.created_at || ''; }
+      const existing = cases.get(raw);
+      if (existing) {
+        if (existing.score == null) existing.score = last.score;
+        if (!existing.points.length) existing.points = scoredPts.slice(-10);
+      } else {
+        delivery.total += 1;
+        if (last.delivery === 'passed') delivery.passed += 1;
+        cases.set(raw, {
+          raw, suite: suite.key, tag: suite.tag, status: last.delivery || 'passed',
+          score: last.score, durationMin: last.durationMs != null ? last.durationMs / 60000 : null, tokens: null, memoryGb: null,
+          points: scoredPts.slice(-10),
+        });
+      }
+    }
+    const hasReal = [...cases.values()].some((c) => c.score != null);
+    return { hasReal, runId, createdAt, cases, delivery };
+  }
+  function hbDemoOverlay(base) {
+    const cases = new Map();
+    let idx = 0, passed = 0, total = 0;
+    const offsets = [-14, -9, -5.5, 4.5, 11, 2.5, -1.5, 3.0, 0.5, 6.0, -0.8, 1.2, 4.0, -3.2, 0.0];
+    for (const [raw, b] of base.cases) {
+      total += 1;
+      passed += 1;
+      const off = b.score != null ? offsets[idx % offsets.length] : null;
+      idx += 1;
+      const sc = b.score != null ? Math.max(0, Math.min(100, Number((b.score + off).toFixed(1)))) : null;
+      const durScale = off != null && off < -5 ? 1.16 : 0.88;
+      const tokScale = off != null && off < -5 ? 0.96 : 0.91;
+      const pts = (b.points.length ? b.points.slice(-5) : [{ day: '2026-12-06', score: b.score }]).map((p, pi, arr) => ({
+        day: p.day,
+        score: p.score != null ? Math.max(0, Math.min(100, Number((p.score + (off || 0) * ((pi + 1) / arr.length)).toFixed(1)))) : null,
+      }));
+      cases.set(raw, {
+        ...b, status: 'passed', score: sc,
+        durationMin: b.durationMin != null ? Number((b.durationMin * durScale).toFixed(2)) : null,
+        tokens: b.tokens != null ? Math.round(b.tokens * tokScale) : null,
+        points: pts,
+      });
+    }
+    return { hasReal: false, demo: true, runId: 'preview', createdAt: new Date().toISOString(), cases, delivery: { passed, total } };
+  }
+  function hbDualChartSvg(basePts, hyperPts, label) {
+    const days = [...new Set([...basePts.map((p) => p.day), ...hyperPts.map((p) => p.day)])].filter(Boolean).sort().slice(-10);
+    if (!days.length) return `<div class="muted real-trend-empty">暂无历史评分曲线</div>`;
+    const bMap = new Map(basePts.map((p) => [p.day, p.score]));
+    const hMap = new Map(hyperPts.map((p) => [p.day, p.score]));
+    const allVals = [...bMap.values(), ...hMap.values()].filter((v) => v != null);
+    if (!allVals.length) return `<div class="muted real-trend-empty">暂无可绘制的分数</div>`;
+    const W = 440, H = 148, L = 38, R = 16, T = 16, B = 26;
+    const minV = Math.max(0, Math.floor((Math.min(...allVals) - 8) / 5) * 5);
+    const maxV = Math.min(100, Math.ceil((Math.max(...allVals) + 8) / 5) * 5);
+    const span = Math.max(10, maxV - minV);
+    const xAt = (i) => days.length === 1 ? (L + W - R) / 2 : L + i * (W - L - R) / (days.length - 1);
+    const yAt = (v) => T + ((maxV - v) / span) * (H - T - B);
+    const grid = [maxV, minV + span / 2, minV].map((v) => `<line class="stabs-grid" x1="${L}" x2="${W - R}" y1="${yAt(v).toFixed(1)}" y2="${yAt(v).toFixed(1)}"/><text class="stabs-tick" x="${L - 6}" y="${(yAt(v) + 3.5).toFixed(1)}" text-anchor="end">${v.toFixed(0)}</text>`).join('');
+    const poly = (map, cls, dash) => {
+      const pts = days.map((dy, i) => map.get(dy) != null ? `${xAt(i).toFixed(1)},${yAt(map.get(dy)).toFixed(1)}` : null).filter(Boolean);
+      return pts.length > 1 ? `<polyline fill="none" class="${cls}"${dash ? ' stroke-dasharray="5 4"' : ''} points="${pts.join(' ')}"/>` : '';
+    };
+    const dots = days.map((dy, i) => {
+      const bv = bMap.get(dy), hv = hMap.get(dy), cx = xAt(i).toFixed(1);
+      let s = '';
+      if (bv != null) s += `<circle class="hb-dot-base" cx="${cx}" cy="${yAt(bv).toFixed(1)}" r="3.5"><title>${esc(`${dy} · jiuwenswarm: ${bv.toFixed(1)}`)}</title></circle>`;
+      if (hv != null) {
+        const cls = bv != null && hv - bv <= -5 ? 'hb-dot-bad' : bv != null && hv - bv >= 2 ? 'hb-dot-good' : 'hb-dot-hyper';
+        s += `<circle class="${cls}" cx="${cx}" cy="${yAt(hv).toFixed(1)}" r="4.2"><title>${esc(`${dy} · hyperbot: ${hv.toFixed(1)}`)}</title></circle>`;
+      }
+      return s;
+    }).join('');
+    const step = Math.max(1, Math.ceil(days.length / 6));
+    const labels = days.map((dy, i) => (i % step === 0 || i === days.length - 1) ? `<text class="stabs-tick" x="${xAt(i).toFixed(1)}" y="${H - 7}" text-anchor="middle">${esc(dy.slice(5, 10))}</text>` : '').join('');
+    return `<svg class="stabs-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} 双后端评分趋势">${grid}${poly(bMap, 'hb-line-base', true)}${poly(hMap, 'hb-line-hyper', false)}${dots}${labels}</svg>
+      <div class="legend ue2e-legend" style="margin-top:6px"><span><i style="background:var(--s1)"></i>backend/hyperbot 实测</span><span><i style="background:var(--muted)"></i>main (jiuwenswarm) 虚线基线</span></div>`;
+  }
+  function rerenderHyperbotCompare() {
+    const box = document.getElementById('hyperbot-compare');
+    if (!box || !STATE.snap) return;
+    box.innerHTML = hyperbotCompareSection(lineSection(STATE.snap, 'tests')?.data, currentLine(STATE.snap));
+  }
+  function hyperbotCompareSection(d, line) {
+    if (!line || (line.key !== 'hyperbot' && line.ref !== 'backend/hyperbot')) return '';
+    const view = STATE.hyperbotView;
+    const baseData = hbExtractBackendData(STATE.snap?.sections?.tests?.data, 'main');
+    const realHyper = hbExtractBackendData(d, line.ref);
+    const usingDemo = !realHyper.hasReal && view.demo && baseData.hasReal;
+    const hyper = realHyper.hasReal ? realHyper : (usingDemo ? hbDemoOverlay(baseData) : realHyper);
+
+    let html = sectionHead('Hyperbot vs JiuwenSwarm 后端替换评分对照台', '对齐 main (jiuwenswarm) 基准用例，实时监控后端替换后的质量分差、退化拦截与资源开销');
+    if (!realHyper.hasReal) {
+      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? 'backend/hyperbot 尚未采集到 real-e2e-results 评分产物（当前展示基于 main 真实基线的示例预览）' : 'backend/hyperbot 尚未采集到 real-e2e-results 评分产物'}</div><div>待 <code>backend/hyperbot</code> 分支运行 Release / Nightly 门禁并上传 <code>real-e2e-results</code> 后，看板将自动切换为真实实测对比。<button type="button" class="btn small" style="margin-left:8px" data-hb-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
+      if (!usingDemo) return html;
+    }
+
+    const pairs = [];
+    const allKeys = new Set([...baseData.cases.keys(), ...hyper.cases.keys()]);
+    for (const raw of allKeys) {
+      const b = baseData.cases.get(raw) || null, h = hyper.cases.get(raw) || null;
+      if (b?.score == null && h?.score == null) continue;
+      const delta = (h?.score != null && b?.score != null) ? Number((h.score - b.score).toFixed(1)) : null;
+      const durPct = (h?.durationMin != null && b?.durationMin > 0) ? ((h.durationMin - b.durationMin) / b.durationMin) * 100 : null;
+      const tokPct = (h?.tokens != null && b?.tokens > 0) ? ((h.tokens - b.tokens) / b.tokens) * 100 : null;
+      const outcome = delta == null ? 'flat' : delta <= -2 ? 'lose' : delta >= 2 ? 'win' : 'flat';
+      pairs.push({ raw, suite: (h || b).suite, tag: (h || b).tag, base: b, hyper: h, delta, durPct, tokPct, outcome, severe: delta != null && delta <= -5 });
+    }
+    pairs.sort((a, b) => (a.delta ?? 999) - (b.delta ?? 999) || a.raw.localeCompare(b.raw));
+
+    const scoredPairs = pairs.filter((p) => p.base?.score != null && p.hyper?.score != null);
+    const avg = (arr) => arr.length ? arr.reduce((s, v) => s + v, 0) / arr.length : null;
+    const baseAvg10 = avg(scoredPairs.map((p) => p.base.score / 10));
+    const hyperAvg10 = avg(scoredPairs.map((p) => p.hyper.score / 10));
+    const avgDelta10 = (hyperAvg10 != null && baseAvg10 != null) ? hyperAvg10 - baseAvg10 : null;
+    const wins = scoredPairs.filter((p) => p.outcome === 'win').length;
+    const flats = scoredPairs.filter((p) => p.outcome === 'flat').length;
+    const loses = scoredPairs.filter((p) => p.outcome === 'lose').length;
+    const severeCnt = scoredPairs.filter((p) => p.severe).length;
+    const baseDeliv = baseData.delivery.total ? (baseData.delivery.passed / baseData.delivery.total) * 100 : null;
+    const hyperDeliv = hyper.delivery.total ? (hyper.delivery.passed / hyper.delivery.total) * 100 : null;
+    const avgDurPct = avg(scoredPairs.map((p) => p.durPct).filter((v) => v != null));
+    const avgTokPct = avg(scoredPairs.map((p) => p.tokPct).filter((v) => v != null));
+
+    const verdictTone = severeCnt ? 'warn' : (avgDelta10 != null && avgDelta10 >= -0.05) ? 'good' : 'warn';
+    const verdictHtml = `<div class="hb-verdict ${verdictTone}">
+      <div class="hb-verdict-main">
+        ${severeCnt ? badge(`▲ 存在 ${n(severeCnt)} 项显著退化（Δ ≤ -5 分）`, 'warn') : badge('✓ 达到替换基线（无显著退化）', 'good')}
+        <strong>${severeCnt ? `后端替换评估：hyperbot 综合均分 ${avgDelta10 >= 0 ? '+' : ''}${(avgDelta10 || 0).toFixed(2)}，有 ${n(severeCnt)} 条用例退化超阈值需排查` : `后端替换评估：hyperbot 综合均分 ${avgDelta10 >= 0 ? '+' : ''}${(avgDelta10 || 0).toFixed(2)}，未发现显著退化`}</strong>
+      </div>
+      <span class="muted">基线：<code>main (jiuwenswarm)</code> ${baseData.runId ? `#${esc(baseData.runId)}` : ''} vs <code>backend/hyperbot</code> ${hyper.demo ? '示例预览' : `#${esc(hyper.runId)}`}</span>
+    </div>`;
+
+    const kpisHtml = tiles([
+      { label: 'AI 综合均分（0–10）', tag: ue2eDelta(hyperAvg10, baseAvg10, { digits: 2 }),
+        value: hyperAvg10 != null ? `${hyperAvg10.toFixed(2)}<small> / 10</small>` : '—',
+        sub: `hyperbot vs jiuwenswarm ${baseAvg10 != null ? baseAvg10.toFixed(2) : '—'} · 共 ${n(scoredPairs.length)} 条对比用例`,
+        tone: avgDelta10 == null ? '' : avgDelta10 >= 0 ? 'good' : avgDelta10 > -0.2 ? 'warn' : 'bad' },
+      { label: '用例胜 / 平 / 负', tag: severeCnt ? badge(`${n(severeCnt)} 项显著退化`, 'bad') : badge('无显著退化', 'good'),
+        value: `<span class="good-text">${n(wins)}</span><small> 胜 · </small>${n(flats)}<small> 平 · </small><span class="${loses ? 'bad-text' : ''}">${n(loses)}</span><small> 负</small>`,
+        sub: '|Δ| < 2 分视为持平 · 退化用例已置顶排序', tone: severeCnt ? 'bad' : loses ? 'warn' : 'good' },
+      { label: '交付通过率', tag: ue2eDelta(hyperDeliv, baseDeliv, { suffix: '%' }),
+        value: hyperDeliv != null ? pct(hyperDeliv) : '—',
+        sub: `hyperbot ${n(hyper.delivery.passed)}/${n(hyper.delivery.total)} vs jiuwenswarm ${n(baseData.delivery.passed)}/${n(baseData.delivery.total)}`,
+        tone: hyperDeliv === 100 ? 'good' : hyperDeliv != null && hyperDeliv >= 95 ? 'warn' : 'bad' },
+      { label: '资源开销变化', tag: avgDurPct != null ? badge(`耗时 ${avgDurPct >= 0 ? '+' : ''}${avgDurPct.toFixed(0)}%`, avgDurPct <= 5 ? 'good' : 'warn') : '',
+        value: avgDurPct != null ? `${avgDurPct >= 0 ? '+' : ''}${avgDurPct.toFixed(0)}%<small> 耗时</small>` : '—',
+        sub: `Tokens ${avgTokPct != null ? `${avgTokPct >= 0 ? '+' : ''}${avgTokPct.toFixed(1)}%` : '—'} · 相对 main 基线均值`,
+        tone: avgDurPct == null ? '' : avgDurPct <= 5 ? 'good' : avgDurPct <= 20 ? 'warn' : 'bad' },
+    ]);
+
+    const SUITE_ORDER = ['BiomniBench-DA', 'DeepResearchBench', 'Research Team', 'PUCT Compression'];
+    const suiteCardsHtml = SUITE_ORDER.map((sk) => {
+      const list = scoredPairs.filter((p) => p.suite === sk);
+      if (!list.length) return '';
+      const bA = avg(list.map((p) => p.base.score)), hA = avg(list.map((p) => p.hyper.score));
+      const dA = hA - bA, active = view.suite === sk;
+      return `<button type="button" class="hb-suite-card${active ? ' on' : ''}" data-hb-suite="${esc(active ? 'ALL' : sk)}" aria-pressed="${active}">
+        <div class="hb-suite-head"><span>${esc(sk)} (${n(list.length)})</span>${badge(`${dA >= 0 ? '▲ +' : '▼ '}${dA.toFixed(1)}`, dA >= 0 ? 'good' : dA > -2 ? 'warn' : 'bad')}</div>
+        <div class="hb-bar-row"><span>hyperbot</span><div class="hb-bar-track"><div class="hb-bar-fill ${dA < -2 ? 'bad' : 'hyper'}" style="width:${Math.min(100, hA).toFixed(1)}%"></div></div><strong>${hA.toFixed(1)}</strong></div>
+        <div class="hb-bar-row"><span class="muted">jiuwenswarm</span><div class="hb-bar-track"><div class="hb-bar-fill base" style="width:${Math.min(100, bA).toFixed(1)}%"></div></div><span class="muted">${bA.toFixed(1)}</span></div>
+      </button>`;
+    }).filter(Boolean).join('');
+
+    const q = view.q.trim().toLowerCase();
+    const filtered = pairs.filter((p) => (view.suite === 'ALL' || p.suite === view.suite)
+      && (view.filter === 'all' || p.outcome === view.filter)
+      && (!q || `${p.raw} ${p.suite} ${p.tag}`.toLowerCase().includes(q)));
+    if (!filtered.some((p) => p.raw === view.caseRaw)) view.caseRaw = filtered[0]?.raw || '';
+    const sel = filtered.find((p) => p.raw === view.caseRaw) || filtered[0] || null;
+
+    const rowsHtml = filtered.length ? filtered.map((p) => {
+      const on = sel && sel.raw === p.raw;
+      const dCls = p.delta == null ? 'muted' : p.delta <= -2 ? 'bad-text' : p.delta >= 2 ? 'good-text' : 'muted';
+      const durTxt = p.durPct == null ? '—' : `${p.durPct >= 0 ? '+' : ''}${p.durPct.toFixed(0)}%`;
+      return `<button type="button" class="e2eg-row ${p.outcome === 'lose' ? 'failed' : p.outcome === 'win' ? 'passed' : 'skipped'}${on ? ' on' : ''}" data-hb-case="${esc(p.raw)}" aria-pressed="${on}">
+        <div class="e2eg-row-main">
+          <div class="e2eg-row-top"><span class="stabs-tag">${esc(p.tag)}</span><span class="e2eg-row-title">${esc(p.raw)}</span></div>
+          <div class="e2eg-row-sub"><code>jiuwenswarm ${p.base?.score != null ? p.base.score.toFixed(1) : '—'} → hyperbot ${p.hyper?.score != null ? p.hyper.score.toFixed(1) : '—'} · 耗时 ${esc(durTxt)}</code></div>
+        </div>
+        <div class="e2eg-row-right"><strong class="${dCls}">${p.delta != null ? `${p.delta >= 0 ? '+' : ''}${p.delta.toFixed(1)}` : '—'}</strong><span class="e2eg-row-action">${on ? '查看中 ›' : '对比 ›'}</span></div>
+      </button>`;
+    }).join('') : empty('当前筛选条件下没有对比用例');
+
+    let drawerHtml = `<div class="e2eg-drawer-empty">${empty('点击左侧任意用例查看双后端对比详情')}</div>`;
+    if (sel) {
+      const dBadge = sel.delta == null ? badge('无对比分', '') : sel.delta <= -5 ? badge(`显著退化 ${sel.delta.toFixed(1)}`, 'bad') : sel.delta <= -2 ? badge(`轻度退化 ${sel.delta.toFixed(1)}`, 'warn') : sel.delta >= 2 ? badge(`提升 +${sel.delta.toFixed(1)}`, 'good') : badge(`持平 ${sel.delta >= 0 ? '+' : ''}${sel.delta.toFixed(1)}`, '');
+      drawerHtml = `<div class="e2eg-drawer-head">
+          <div class="e2eg-drawer-tags"><span class="stabs-tag">${esc(sel.suite)}</span>${dBadge}</div>
+          <h4 class="e2eg-drawer-title">${esc(sel.raw)}</h4>
+          <div class="e2eg-drawer-meta muted">backend/hyperbot vs main (jiuwenswarm) · 统一 0–100 分制</div>
+        </div>
+        <div class="e2eg-kpis">
+          <div class="e2eg-kpi"><span>hyperbot 分数</span><strong>${sel.hyper?.score != null ? sel.hyper.score.toFixed(1) : '—'}</strong></div>
+          <div class="e2eg-kpi"><span>jiuwenswarm 基线</span><strong>${sel.base?.score != null ? sel.base.score.toFixed(1) : '—'}</strong></div>
+          <div class="e2eg-kpi"><span>耗时对比</span><strong>${sel.hyper?.durationMin != null ? `${sel.hyper.durationMin.toFixed(1)}m` : '—'}${sel.durPct != null ? ` (${sel.durPct >= 0 ? '+' : ''}${sel.durPct.toFixed(0)}%)` : ''}</strong></div>
+          <div class="e2eg-kpi"><span>Tokens 变化</span><strong>${sel.tokPct != null ? `${sel.tokPct >= 0 ? '+' : ''}${sel.tokPct.toFixed(1)}%` : '—'}</strong></div>
+        </div>
+        <div class="e2eg-drawer-trend">
+          <div class="e2eg-drawer-trend-head"><span>双后端历史评分曲线</span></div>
+          ${hbDualChartSvg(sel.base?.points || [], sel.hyper?.points || [], sel.raw)}
+        </div>`;
+    }
+
+    return `${html}<div class="hb-board">
+      ${verdictHtml}
+      ${kpisHtml}
+      ${suiteCardsHtml ? `<div class="card"><div class="ngw-trend-head" style="margin-bottom:10px"><strong>四大评分套件分组对比（点击卡片筛选下方用例）</strong><span class="muted">统一折算 0–100 分制${view.suite !== 'ALL' ? ` · 当前筛选：${esc(view.suite)}` : ''}</span></div><div class="hb-suites">${suiteCardsHtml}</div></div>` : ''}
+      <div class="card e2eg-panel">
+        <div class="filters e2eg-filters">
+          <div class="seg" role="group" aria-label="按对比结果筛选">${[['all', `全部 ${n(pairs.length)}`], ['lose', `退化 ${n(loses)}`], ['win', `提升 ${n(wins)}`], ['flat', `持平 ${n(flats)}`]].map(([k, lbl]) => `<button type="button" class="${view.filter === k ? 'on' : ''}" data-hb-filter="${k}">${lbl}</button>`).join('')}</div>
+          ${view.suite !== 'ALL' ? `<button type="button" class="btn small" data-hb-suite="ALL">清除套件筛选 (${esc(view.suite)})</button>` : ''}
+          <input type="search" data-hb-q value="${esc(view.q)}" placeholder="搜索用例名或套件" aria-label="搜索对比用例">
+        </div>
+        <div class="e2eg-split">
+          <div class="e2eg-list-wrap">
+            <div class="e2eg-list-head"><span>逐用例分数对比（退化优先）</span><span class="num">${n(filtered.length)} / ${n(pairs.length)}</span></div>
+            <div class="e2eg-list">${rowsHtml}</div>
+          </div>
+          <aside class="e2eg-drawer" aria-label="双后端用例对比详情">${drawerHtml}</aside>
+        </div>
+      </div>
+    </div>`;
+  }
+
   function renderTests(sec, line) {
     const d = sec?.data;
     let html = sectionState(sec, 'E2E');
     const history = e2eHistoryContent();
+    const isHyperbot = line?.key === 'hyperbot' || line?.ref === 'backend/hyperbot';
     html += `<nav class="ue2e-jump-nav" aria-label="E2E 页面分区导航">
+      ${isHyperbot ? '<button type="button" data-ue2e-jump="hyperbot-compare">Hyperbot 评分对照</button>' : ''}
       <button type="button" data-ue2e-jump="legacy-real-e2e">Nightly 门禁墙</button>
       <button type="button" data-ue2e-jump="ui-e2e">E2E 趋势</button>
       <button type="button" data-ue2e-jump="ui-e2e-issues">问题与回退</button>
@@ -3204,6 +3515,7 @@
       <button type="button" data-ue2e-jump="ui-e2e-runs">逐次概览</button>
       <button type="button" data-ue2e-jump="e2e-records"${history ? '' : ' hidden'}>Release 执行记录</button>
     </nav>`;
+    if (isHyperbot) html += `<div id="hyperbot-compare">${hyperbotCompareSection(d, line)}</div>`;
     if (d) html += `<div id="legacy-real-e2e">${realScoresSection(d.executed, d.score_history, d.score_runs, d.mock_real_e2e, d.local_artifact_preview, d.score_report)}</div>`;
     html += uiE2eSection(d);
     if (!d) return html;
@@ -3861,6 +4173,15 @@
     }
   });
   $('#tab-tests').addEventListener('input', (ev) => {
+    const hbQ = ev.target.closest('[data-hb-q]');
+    if (hbQ) {
+      STATE.hyperbotView.q = hbQ.value;
+      const pos = hbQ.selectionStart;
+      rerenderHyperbotCompare();
+      const el = document.querySelector('[data-hb-q]');
+      if (el) { el.focus(); if (pos != null) el.setSelectionRange(pos, pos); }
+      return;
+    }
     const gateQ = ev.target.closest('[data-e2eg-q]');
     if (gateQ) {
       STATE.e2eGateView.q = gateQ.value;
@@ -3900,6 +4221,16 @@
       STATE.uiE2eView.branches = branches;
       STATE.uiE2eView.runId = '';
       rerenderUiE2e();
+      return;
+    }
+    const hb = ev.target.closest('[data-hb-suite], [data-hb-filter], [data-hb-case], [data-hb-demo]');
+    if (hb) {
+      const d = hb.dataset;
+      if (d.hbSuite != null) { STATE.hyperbotView.suite = d.hbSuite; STATE.hyperbotView.caseRaw = ''; }
+      else if (d.hbFilter != null) { STATE.hyperbotView.filter = d.hbFilter; STATE.hyperbotView.caseRaw = ''; }
+      else if (d.hbCase != null) STATE.hyperbotView.caseRaw = d.hbCase;
+      else if (d.hbDemo != null) STATE.hyperbotView.demo = d.hbDemo === '1';
+      rerenderHyperbotCompare();
       return;
     }
     const perf = ev.target.closest('[data-perf-machine], [data-perf-gate], [data-perf-range], [data-perf-day], [data-perf-metric], [data-perf-comp], [data-perf-demo]');
