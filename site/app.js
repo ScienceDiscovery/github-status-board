@@ -3619,10 +3619,14 @@
     return badge(lbl, tone);
   }
   function perfFmtVal(v, unit) {
-    if (v == null || !Number.isFinite(Number(v))) return '未测量';
-    const num = Number(v);
-    const txt = Math.abs(num) >= 1000 && unit === 'ms' ? n(Math.round(num)) : Number(num.toFixed(1)).toString();
-    return `${txt} ${unit}`;
+    const numbered = globalThis.PerfRules?.perfFmtNumber?.(v, unit);
+    return numbered == null ? '未测量' : numbered;
+  }
+  function perfFmtRow(row, unit) {
+    return globalThis.PerfRules?.perfFmtRow?.(row, unit) || (row ? perfFmtVal(row.durationMs, unit) : '未测量');
+  }
+  function preferPerfDayRow(existing, candidate) {
+    return globalThis.PerfRules?.preferPerfDayRow?.(existing, candidate) || candidate || existing;
   }
   function perfTrendSvg(points, budget, unit, activeDay) {
     const measured = points.filter((p) => p.value != null && Number.isFinite(Number(p.value)));
@@ -3714,7 +3718,9 @@
         const cmap = compIndex.get(mk);
         if (!cmap) continue;
         if (!cmap.has(row.component)) cmap.set(row.component, new Map());
-        cmap.get(row.component).set(dy, { ...row, run_id: r.run_id, url: r.url || '' });
+        const dayMap = cmap.get(row.component);
+        const next = { ...row, run_id: r.run_id, url: r.url || '' };
+        dayMap.set(dy, preferPerfDayRow(dayMap.get(dy), next));
       }
     }
 
@@ -3789,10 +3795,10 @@
       const st = metricStatusAt(m.key, activeIdx);
       const on = m.key === view.metric;
       const comps = [...(compIndex.get(m.key)?.keys() || [])];
-      const firstRow = comps.length ? rowAt(m.key, comps[0], activeDay) : null;
+      const firstRow = comps.map((c) => rowAt(m.key, c, activeDay)).find((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))) || (comps.length ? rowAt(m.key, comps[0], activeDay) : null);
       const hangCnt = comps.filter((c) => compStatusAt(m.key, c, activeIdx) === 'hang').length;
       const regCnt = comps.filter((c) => ['reg1', 'reg2'].includes(compStatusAt(m.key, c, activeIdx))).length;
-      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtVal(firstRow.durationMs, m.unit) : '未测量';
+      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : '未测量';
       const tone = st === 'hang' || st === 'reg2' ? 'bad' : st === 'reg1' ? 'warn' : st === 'ok' ? 'good' : 'empty';
       const daySts = visibleDays.map((_, i) => metricStatusAt(m.key, i));
       return `<button type="button" class="e2eg-card ${tone}${on ? ' on' : ''}" data-perf-metric="${m.key}" aria-pressed="${on}">
@@ -3821,7 +3827,7 @@
           <div class="e2eg-row-top">${perfBadge(st)}<code class="e2eg-row-title">${esc(c)}</code></div>
           <div class="perf-row-spark">${sparkHtml(daySts)}</div>
         </div>
-        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtVal(r?.durationMs, activeMetric.unit))}</span><span class="e2eg-row-action">${r?.budget != null ? `预算 ${esc(r.budget)}${esc(activeMetric.unit)}` : '详情 ›'}</span></div>
+        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${r?.budget != null ? `预算 ${esc(r.budget)}${esc(activeMetric.unit)}` : '详情 ›'}</span></div>
       </button>`;
     }).join('') : empty('该指标暂无组件数据');
 
@@ -3843,7 +3849,7 @@
         </div>
         ${noteText && st !== 'ok' ? `<div class="ngw-diag ${st === 'hang' || st === 'reg2' ? 'bad' : 'warn'}"><strong>异常说明：</strong>${esc(noteText)}</div>` : ''}
         <div class="e2eg-kpis">
-          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(perfFmtVal(r?.durationMs, activeMetric.unit))}</strong></div>
+          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(perfFmtRow(r, activeMetric.unit))}</strong></div>
           <div class="e2eg-kpi"><span>预算上限</span><strong>${budgetVal != null ? `${esc(budgetVal)} ${esc(activeMetric.unit)}` : '—'}</strong></div>
           <div class="e2eg-kpi"><span>预算占用率</span><strong>${esc(ratioText)}</strong></div>
           <div class="e2eg-kpi"><span>判定状态</span><strong>${st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : '未测量'}</strong></div>
