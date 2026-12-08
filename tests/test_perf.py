@@ -235,3 +235,46 @@ class PerfBackfillQueueTests(unittest.TestCase):
         stored = sync.history.get("runs", "47830493025-1")
         self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
         self.assertTrue(any(t.get("perf") for t in stored.get("tests") or []))
+
+
+    def test_queue_perf_backfill_includes_never_inspected_package_runs(self):
+        """Package / CI rows with empty jobs still need a perf-metrics-* pass."""
+        sync = self._sync()
+        history = sync.history
+        from gsb.sync import stamp
+        from datetime import timedelta
+        for run_id, name, event in (
+            (47796489501, "Package", "workflow_dispatch"),
+            (47785223281, "CI", "workflow_dispatch"),
+            (47810158837, "Package", "workflow_dispatch"),
+        ):
+            row = {
+                "id": run_id, "attempt": 1, "name": name, "workflow_id": 1, "channel": "gate",
+                "event": event, "status": "completed", "conclusion": "failure",
+                "branch": "backend/hyperbot" if run_id != 47810158837 else "main",
+                "sha": "c" * 40, "created_at": stamp(self.NOW - timedelta(hours=2)),
+                "updated_at": stamp(self.NOW - timedelta(hours=1)),
+                "url": f"https://github.com/{self.REPO}/actions/runs/{run_id}",
+                "pull_requests": [], "tests": [], "jobs": [],
+                "jobs_status": "not_inspected", "reports_status": "not_inspected",
+                "metrics_version": 6,
+            }
+            history.put("runs", row)
+        # Unrelated completed push with no desktop signal must stay out.
+        other = {
+            "id": 99, "attempt": 1, "name": "Docs", "workflow_id": 2, "channel": "other",
+            "event": "push", "status": "completed", "conclusion": "success",
+            "branch": "main", "sha": "d" * 40, "created_at": stamp(self.NOW - timedelta(hours=2)),
+            "updated_at": stamp(self.NOW - timedelta(hours=1)), "url": "https://example/99",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        history.put("runs", other)
+        # Partial Package inspection (desktop job cache incomplete) still counts.
+        partial = self._desktop_row(47807224499, conclusion="skipped")
+        partial["name"] = "Package"
+        history.put("runs", partial)
+        sync.queue_perf_backfill(limit=20)
+        for run_id in (47796489501, 47785223281, 47810158837, 47807224499):
+            self.assertIn(f"run:{run_id}-1", sync.state["pending"], run_id)
+        self.assertNotIn("run:99-1", sync.state["pending"])

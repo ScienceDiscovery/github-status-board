@@ -22,7 +22,7 @@ PARSER_VERSION = 6
 # never attached perf-metrics-* (those artifact IDs were never in inspected).
 PERF_INGEST_VERSION = 1
 PERF_BACKFILL_LIMIT = 40
-PERF_PENDING_SLOTS = 4
+PERF_PENDING_SLOTS = 8
 
 
 def stamp(value):
@@ -326,6 +326,24 @@ class Sync:
         return False
 
     @staticmethod
+    def looks_like_desktop_perf_run(row):
+        """Heuristic for runs that may carry perf-metrics-* before jobs are fully inspected.
+
+        Package workflows and dispatched CI builds publish desktop installers; never-inspected
+        rows have empty jobs so desktop_installer_ran cannot see them yet. Also treat any row
+        that already lists a desktop-installer job name (even skipped) as a candidate.
+        """
+        name = str(row.get("name") or "").lower()
+        if "package" in name:
+            return True
+        if name == "ci" and str(row.get("event") or "") == "workflow_dispatch":
+            return True
+        for job in row.get("jobs") or []:
+            if "desktop installer" in str(job.get("name") or "").lower():
+                return True
+        return False
+
+    @staticmethod
     def has_perf_metrics(row):
         return any(isinstance(t.get("perf"), dict) and t.get("perf", {}).get("rows") for t in row.get("tests") or [])
 
@@ -343,7 +361,21 @@ class Sync:
             return False
         if self.has_perf_metrics(row):
             return False
-        return self.desktop_installer_ran(row)
+        if self.desktop_installer_ran(row):
+            return True
+        name = str(row.get("name") or "").lower()
+        jobs = row.get("jobs") or []
+        jobs_status = row.get("jobs_status")
+        reports_status = row.get("reports_status")
+        never_inspected = not jobs and jobs_status in (None, "not_inspected")
+        # Never-inspected Package / dispatched CI may already have perf-metrics-* up.
+        if never_inspected and self.looks_like_desktop_perf_run(row):
+            return True
+        # Partial Package inspection often omits the Windows installer job from cache
+        # while the artifact is still on the run — give it another pass.
+        if "package" in name and reports_status in (None, "not_inspected", "missing", "partial"):
+            return True
+        return False
 
     def queue_perf_backfill(self, limit=PERF_BACKFILL_LIMIT):
         """Re-queue completed desktop runs that never ingested perf-metrics-*."""
