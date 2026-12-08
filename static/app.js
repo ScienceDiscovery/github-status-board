@@ -1142,13 +1142,19 @@
     STATE.nightlyRunLoading.add(key);
     const shard = String(Math.floor(Number(runId) / 1e6)).padStart(12, '0');
     fetchJson(`./data/history/records/runs/${shard}.json`).then((doc) => {
-      const rec = doc?.[key] || Object.entries(doc || {}).find(([k]) => k.startsWith(`${runId}-`))?.[1] || null;
+      const exact = doc?.[key];
+      const rec = (Array.isArray(exact?.jobs) && exact.jobs.length) ? exact
+        : Object.entries(doc || {}).find(([k, v]) => k.startsWith(`${runId}-`) && Array.isArray(v?.jobs) && v.jobs.length)?.[1]
+        || exact
+        || Object.entries(doc || {}).find(([k]) => k.startsWith(`${runId}-`))?.[1]
+        || null;
       STATE.nightlyRunJobs[key] = Array.isArray(rec?.jobs) ? rec.jobs : [];
     }).catch(() => {
       STATE.nightlyRunJobs[key] = [];
     }).finally(() => {
       STATE.nightlyRunLoading.delete(key);
       rerenderNightlyWall();
+      rerenderUiE2e();
     });
   }
   function rerenderNightlyWall() {
@@ -1164,35 +1170,12 @@
     const view = STATE.nightlyView;
     const range = view.range === 7 ? 7 : 14;
 
-    // Collect daily Nightly runs from scoreRuns + CI daily lane (strictly this branch line's own branch ref)
+    // Collect Real E2E case items indexed by Beijing day first so we know which runs produced real data
     const lineRef = currentLine(STATE.snap)?.ref || '';
     const ownBranch = (r) => !lineRef || !r?.branch || r.branch === lineRef;
-    const runByDay = new Map();
-    const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
-    for (const dayRuns of ciDaily?.days || []) {
-      for (const r of dayRuns || []) {
-        if (!ownBranch(r)) continue;
-        const dy = scoreDay(r.created_at);
-        if (!dy) continue;
-        const prev = runByDay.get(dy);
-        if (!prev || (Date.parse(r.created_at) || 0) >= (Date.parse(prev.created_at) || 0)) {
-          runByDay.set(dy, { run_id: r.id, attempt: r.attempt || 1, created_at: r.created_at, conclusion: r.conclusion, duration_s: r.duration_s, event: r.event, branch: r.branch, url: r.url, artifact_status: '' });
-        }
-      }
-    }
-    for (const r of scoreRuns || []) {
-      if (!ownBranch(r)) continue;
-      const dy = scoreDay(r.created_at);
-      if (!dy) continue;
-      const prev = runByDay.get(dy);
-      if (!prev || r.artifact_status === 'available' || (Date.parse(r.created_at) || 0) >= (Date.parse(prev.created_at) || 0)) {
-        runByDay.set(dy, { ...prev, ...r, run_id: r.run_id || prev?.run_id });
-      }
-    }
-
-    // Build all Real E2E case items indexed by Beijing day
     const realCases = [];
-    const daySet = new Set(runByDay.keys());
+    const scoreRunIds = new Set();
+    const daySet = new Set();
     for (const g of groups) {
       const familyLabel = REAL_FAMILY_NAME[g.family] || (g.family === 'other' ? '其他 Real E2E' : g.family);
       for (const item of g.items) {
@@ -1202,18 +1185,68 @@
           if (!dy) continue;
           daySet.add(dy);
           byDay.set(dy, pt);
+          if (pt.run_id) scoreRunIds.add(String(pt.run_id));
         }
         realCases.push({ id: `case:${item.name}`, short: item.name, name: item.name, group: familyLabel, family: g.family, spec: item.spec, points: item.points, byDay });
+      }
+    }
+
+    // Collect daily Nightly runs from CI daily lane + scoreRuns, preferring runs that actually produced
+    // E2E / Real E2E data over later startup_failure / empty manual dispatches.
+    const releaseIds = lineReleaseRunIds();
+    const isNightlyE2eRec = (er) => er?.status === 'ready' && er.reports?.length
+      && ownBranch(er) && er.event !== 'pull_request' && er.event !== 'merge_group'
+      && !releaseIds.has(String(er.run_id)) && !/^release$/i.test(String(er.title || '').trim());
+    const e2eReadyRunIds = new Set((STATE.e2e?.records || []).filter(isNightlyE2eRec).map((er) => String(er.run_id)));
+    const runRank = (r) => {
+      if (!r) return -1;
+      const rid = String(r.run_id || r.id || '');
+      const hasE2e = rid && e2eReadyRunIds.has(rid) ? 1 : 0;
+      const hasScore = rid && scoreRunIds.has(rid) ? 1 : 0;
+      const ran = r.conclusion && r.conclusion !== 'startup_failure' ? 1 : 0;
+      const avail = r.artifact_status === 'available' ? 1 : 0;
+      return (hasE2e * 8) + (hasScore * 4) + (ran * 2) + avail;
+    };
+    const isBetterRun = (prev, cand) => {
+      if (!prev) return true;
+      const rp = runRank(prev), rc = runRank(cand);
+      if (rc !== rp) return rc > rp;
+      return (Date.parse(cand.created_at) || 0) >= (Date.parse(prev.created_at) || 0);
+    };
+    const runByDay = new Map();
+    const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
+    for (const dayRuns of ciDaily?.days || []) {
+      for (const r of dayRuns || []) {
+        if (!ownBranch(r)) continue;
+        const dy = scoreDay(r.created_at);
+        if (!dy) continue;
+        daySet.add(dy);
+        const cand = { run_id: r.id, attempt: r.attempt || 1, created_at: r.created_at, conclusion: r.conclusion, duration_s: r.duration_s, event: r.event, branch: r.branch, url: r.url, artifact_status: '' };
+        if (isBetterRun(runByDay.get(dy), cand)) runByDay.set(dy, cand);
+      }
+    }
+    for (const r of scoreRuns || []) {
+      if (!ownBranch(r)) continue;
+      const dy = scoreDay(r.created_at);
+      if (!dy) continue;
+      daySet.add(dy);
+      const prev = runByDay.get(dy);
+      if (prev && r.run_id && String(prev.run_id) === String(r.run_id)) {
+        runByDay.set(dy, { ...prev, ...r, run_id: prev.run_id });
+      } else if (isBetterRun(prev, r)) {
+        runByDay.set(dy, { ...r, run_id: r.run_id || prev?.run_id });
       }
     }
 
     let html = sectionHead('Nightly 门禁全景看板', localArtifactPreview ? '本地导入的真实历史产物 · 点击日期回看快照，点击色块查看详情与趋势' : mockPreview ? '本地模拟评分与耗时（预览模式）' : '全景健康墙 + 7/14 天历史回溯 + 底部检查器（点击色块看根因与趋势）');
     const findDayE2eRec = (dy) => {
       const r = runByDay.get(dy);
-      return (STATE.e2e?.records || []).find((er) => er?.status === 'ready' && er.reports?.length && (
-        (r?.run_id && String(er.run_id) === String(r.run_id))
-        || (!r?.run_id && ownBranch(er) && er.event !== 'pull_request' && er.event !== 'merge_group' && scoreDay(er.created_at) === dy)
-      )) || null;
+      const recs = (STATE.e2e?.records || []).filter((er) => er?.status === 'ready' && er.reports?.length);
+      if (r?.run_id) {
+        const exact = recs.find((er) => String(er.run_id) === String(r.run_id));
+        if (exact) return exact;
+      }
+      return recs.find((er) => isNightlyE2eRec(er) && scoreDay(er.created_at) === dy) || null;
     };
     const dayHasE2eData = (dy) => {
       if (realCases.some((c) => c.byDay.has(dy))) return true;
@@ -1279,10 +1312,7 @@
       if (/governed/.test(s)) return { short: 'Gov', name: 'L2 Mocked · governed' };
       return null;
     };
-    const dayE2eRec = (STATE.e2e?.records || []).find((rec) => rec?.status === 'ready' && rec.reports?.length && (
-      (activeRun?.run_id && String(rec.run_id) === String(activeRun.run_id))
-      || (!activeRun?.run_id && ownBranch(rec) && rec.event !== 'pull_request' && rec.event !== 'merge_group' && scoreDay(rec.created_at) === activeDay)
-    )) || null;
+    const dayE2eRec = findDayE2eRec(activeDay);
     const e2eL2Map = new Map();
     for (const rep of dayE2eRec?.reports || []) {
       const b = e2eSliceBucket(rep.slice);
@@ -1591,10 +1621,7 @@
     };
     const nightlyTrendPts = visibleDays.map((dy) => {
       const r = runByDay.get(dy);
-      const e2eRec = (STATE.e2e?.records || []).find((er) => er?.status === 'ready' && er.reports?.length && (
-        (r?.run_id && String(er.run_id) === String(r.run_id))
-        || (!r?.run_id && ownBranch(er) && er.event === 'schedule' && scoreDay(er.created_at) === dy)
-      )) || null;
+      const e2eRec = findDayE2eRec(dy);
       let mPassed = 0, mFlaky = 0, mFailed = 0, mSkipped = 0;
       for (const rep of e2eRec?.reports || []) {
         mPassed += Number(rep.totals?.passed) || 0;
@@ -1602,15 +1629,17 @@
         mFailed += Number(rep.totals?.failed) || 0;
         mSkipped += Number(rep.totals?.skipped) || 0;
       }
-      let rPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
+      let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
       const aiVals = [];
       for (const c of realCases) {
         const pt = c.byDay.get(dy);
         if (!pt) continue;
-        if (pt.delivery === 'passed') rPassed += 1;
-        else if (pt.delivery === 'failed') rFailed += 1;
+        const qualBad = ['error', 'failed'].includes(pt.quality_status);
+        if (pt.delivery === 'passed') rDeliveryPassed += 1;
+        if (pt.delivery === 'passed' && !qualBad) rPassed += 1;
+        else if (pt.delivery === 'failed' || qualBad) rFailed += 1;
         else rSkipped += 1;
-        if (pt.delivery === 'failed' || ['error', 'failed'].includes(pt.quality_status)) aiAnom += 1;
+        if (pt.delivery === 'failed' || qualBad) aiAnom += 1;
         const sc = nightlyCaseScore10(pt);
         if (sc != null) aiVals.push(sc);
       }
@@ -1625,7 +1654,7 @@
         passRate: executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
-        realDeliveryRate: realExec > 0 ? (rPassed / realExec) * 100 : null,
+        realDeliveryRate: realExec > 0 ? (rDeliveryPassed / realExec) * 100 : null,
       };
     });
     const activePt = nightlyTrendPts.find((p) => p.day === activeDay && p.passRate != null) || [...nightlyTrendPts].reverse().find((p) => p.passRate != null) || null;
@@ -1771,6 +1800,117 @@
       </div>`;
     }
 
+    // 1.8) Nightly current issues & skipped/unrun focus panel (placed above panoramic wall)
+    const ngwFailed = [], ngwFlaky = [], ngwSkipped = [];
+    for (const c of realCases) {
+      const pt = c.byDay.get(activeDay);
+      if (!pt) {
+        ngwSkipped.push({
+          badgeText: '未运行', tone: 'warn', cardCls: 'flaky',
+          title: c.name, sub: c.spec || c.group, tag: `Real E2E · ${c.group}`,
+          detail: `${activeDay} 当日未执行该 Real E2E 用例`,
+          href: realCaseHref(c.name), linkLabel: '旅程报告 ↗', durText: '',
+        });
+        continue;
+      }
+      const qualBad = ['error', 'failed'].includes(pt.quality_status);
+      if (pt.delivery === 'failed' || qualBad) {
+        const missing = (pt.metrics || []).filter((m) => m.value == null).map((m) => `${m.label}${m.status ? ` (${m.status})` : ''}`);
+        ngwFailed.push({
+          badgeText: pt.delivery === 'failed' ? 'FAIL' : '评分异常',
+          tone: pt.delivery === 'failed' ? 'bad' : 'warn',
+          cardCls: pt.delivery === 'failed' ? 'fail' : 'flaky',
+          title: c.name, sub: c.spec || c.group, tag: `Real E2E · ${c.group}`,
+          detail: pt.delivery === 'failed'
+            ? `交付失败（run #${pt.run_id}）${missing.length ? `；缺失指标：${missing.join('、')}` : ''}`
+            : `交付通过但评分状态为「${qualityName(pt.quality_status)}」${missing.length ? `；异常/缺失指标：${missing.join('、')}` : ''}`,
+          href: realCaseHref(c.name), linkLabel: '旅程报告 ↗', durText: msText(pt.duration_ms),
+        });
+      } else if (pt.delivery !== 'passed') {
+        ngwSkipped.push({
+          badgeText: '未运行', tone: 'warn', cardCls: 'flaky',
+          title: c.name, sub: c.spec || c.group, tag: `Real E2E · ${c.group}`,
+          detail: `状态：${pt.delivery || '未知'}`,
+          href: realCaseHref(c.name), linkLabel: '旅程报告 ↗', durText: msText(pt.duration_ms),
+        });
+      }
+    }
+    const dayStepsDoc = dayE2eRec ? STATE.e2eSteps[e2eDataKey(dayE2eRec)] : null;
+    for (const sl of dayStepsDoc?.slices || []) {
+      if (typeof sl?.slice !== 'string' || !Array.isArray(sl.cases)) continue;
+      for (const c of sl.cases) {
+        if (!c || typeof c.title !== 'string') continue;
+        const file = typeof c.file === 'string' ? c.file : '';
+        const key = JSON.stringify([sl.slice, file, c.title]);
+        const viewer = e2eCaseViewer(dayE2eRec, sl.slice, key, c.html);
+        if (c.status === 'failed') {
+          ngwFailed.push({
+            badgeText: 'FAIL', tone: 'bad', cardCls: 'fail',
+            title: c.title, sub: file, tag: sl.slice,
+            detail: c.error || 'Mocked E2E 用例执行失败，详见执行记录',
+            href: viewer, linkLabel: '执行记录 ↗', durText: msText(c.duration_ms),
+          });
+        } else if (c.status === 'flaky') {
+          ngwFlaky.push({
+            badgeText: 'FLAKY', tone: 'warn', cardCls: 'flaky',
+            title: c.title, sub: file, tag: sl.slice,
+            detail: c.error || '首次执行失败，重试后通过',
+            href: viewer, linkLabel: '执行记录 ↗', durText: msText(c.duration_ms),
+          });
+        } else if (c.status === 'skipped') {
+          ngwSkipped.push({
+            badgeText: 'SKIPPED', tone: 'warn', cardCls: 'flaky',
+            title: c.title, sub: file, tag: sl.slice,
+            detail: 'Mocked E2E 用例在本次运行中被跳过',
+            href: viewer, linkLabel: '执行记录 ↗', durText: '',
+          });
+        }
+      }
+    }
+    for (const jt of jobTiles) {
+      if (jt.pendingSync) continue;
+      const href = jt.job?.url || activeRun?.url || '';
+      if (jt.status === 'bad') {
+        ngwFailed.push({
+          badgeText: 'JOB 失败', tone: 'bad', cardCls: 'fail',
+          title: jt.name, sub: jt.short, tag: jt.group,
+          detail: jt.failedSteps.length ? `失败步骤：${jt.failedSteps.join(' → ')}` : `Job 结论：${CONCLUSION_NAME[jt.job?.conclusion] || jt.job?.conclusion || '失败'}`,
+          href: /^https:\/\//.test(href) ? href : '', linkLabel: '日志 ↗', durText: jt.job?.duration_s != null ? dur(jt.job.duration_s) : '',
+        });
+      } else if (jt.job && ['skipped', 'cancelled'].includes(jt.job.conclusion)) {
+        ngwSkipped.push({
+          badgeText: jt.job.conclusion === 'cancelled' ? '已取消' : '跳过', tone: 'warn', cardCls: 'flaky',
+          title: jt.name, sub: jt.short, tag: jt.group,
+          detail: `Job 结论：${CONCLUSION_NAME[jt.job.conclusion] || jt.job.conclusion}`,
+          href: /^https:\/\//.test(href) ? href : '', linkLabel: '日志 ↗', durText: jt.job?.duration_s != null ? dur(jt.job.duration_s) : '',
+        });
+      }
+    }
+    const NGW_ISSUE_PREVIEW = 4;
+    const renderNgwIssueCards = (list) => `<div class="ue2e-issue-list">${list.map((item) => `<article class="ue2e-issue-card ${item.cardCls}">
+      <div class="ue2e-issue-top">
+        <div class="ue2e-issue-title">${badge(item.badgeText, item.tone)}<strong>${esc(item.title)}</strong>${item.sub ? `<code>${esc(item.sub)}</code>` : ''}</div>
+        <div class="ue2e-issue-meta"><span class="ue2e-tag">${esc(item.tag)}</span>${item.durText ? `<span>${esc(item.durText)}</span>` : ''}${item.href ? `<a class="btn small" href="${esc(item.href)}" target="_blank" rel="noopener">${esc(item.linkLabel)}</a>` : ''}</div>
+      </div>${item.detail ? `<p class="ue2e-issue-detail">${esc(item.detail)}</p>` : ''}</article>`).join('')}</div>`;
+    const renderNgwIssueGroup = (heading, subText, list) => {
+      if (!list.length) return '';
+      const headItems = list.slice(0, NGW_ISSUE_PREVIEW);
+      const restItems = list.slice(NGW_ISSUE_PREVIEW);
+      const moreHtml = restItems.length
+        ? `<details class="ue2e-hotspots" style="margin-top:8px"><summary>展开其余 ${n(restItems.length)} 项（共 ${n(list.length)} 项）</summary>${renderNgwIssueCards(restItems)}</details>`
+        : '';
+      return `<div class="ue2e-issue-group"><h4>${heading} <span class="sub">${esc(subText)}</span></h4>${renderNgwIssueCards(headItems)}${moreHtml}</div>`;
+    };
+    let nightlyIssuesBody = '';
+    if (!ngwFailed.length && !ngwFlaky.length && !ngwSkipped.length) {
+      nightlyIssuesBody = `<div class="ue2e-all-pass"><strong>✓ ${esc(activeDay || '当日')} Nightly 全部通过</strong><span>失败/异常 0 · 重试 0 · 未执行/跳过 0</span></div>`;
+    } else {
+      nightlyIssuesBody = renderNgwIssueGroup('失败 / 异常用例 · FAIL', `${n(ngwFailed.length)} 项（含交付失败、评分异常与失败 Job）`, ngwFailed)
+        + renderNgwIssueGroup('重试后通过 · FLAKY', `${n(ngwFlaky.length)} 项（首次失败、重试通过）`, ngwFlaky)
+        + renderNgwIssueGroup('未执行或跳过的用例 · NOT_RUN / SKIPPED', `${n(ngwSkipped.length)} 项（当日未执行、跳过或取消，与失败分开展示）`, ngwSkipped);
+    }
+    const nightlyIssuesHtml = `<div class="card ue2e-issues-card ngw-issues-card"><h3>当前问题与回退聚焦 <span class="sub">${esc(activeDay || '最新')} Nightly · 失败 / 异常与未执行 / 跳过分列展示</span></h3>${nightlyIssuesBody}</div>`;
+
     return `${html}<div class="ngw-board">
       <div class="card ngw-cal">
         <div class="ngw-cal-top">
@@ -1780,6 +1920,7 @@
         <div class="ngw-day-strip">${dayStripHtml}</div>
       </div>
       ${nightlyTrendHtml}
+      ${nightlyIssuesHtml}
       <div class="card ngw-wall">
         <div class="ngw-wall-head">
           <div class="ngw-wall-title"><h3>${esc(activeDay || '最新')} 全景健康墙</h3>${wallSummaryBadge}</div>
@@ -2041,11 +2182,12 @@
     // Suite breakdown
     const suiteStats = new Map();
     for (const row of rows) {
-      const s = suiteStats.get(row.suite) || { key: row.suite, total: 0, passed: 0, failed: 0, flaky: 0, scores: [], durations: [] };
+      const s = suiteStats.get(row.suite) || { key: row.suite, total: 0, passed: 0, failed: 0, flaky: 0, unrun: 0, scores: [], durations: [] };
       s.total++;
       if (row.status === 'passed') s.passed++;
-      else if (row.status === 'failed') s.failed++;
+      else if (row.status === 'failed' || row.status === 'error') s.failed++;
       else if (row.status === 'flaky') s.flaky++;
+      else if (row.status === 'not_run' || row.status === 'unrun' || row.status === 'skipped') s.unrun++;
       if (row.values[0] != null) s.scores.push(row.values[0]);
       if (row.values[2] != null) s.durations.push(row.values[2]);
       suiteStats.set(row.suite, s);
@@ -2061,8 +2203,8 @@
       <div class="e2eg-suite-strip">${suites.map((s) => {
         const extra = s.scores.length ? ` · 均分 ${(s.scores.reduce((a, b) => a + b, 0) / s.scores.length).toFixed(1)}`
           : s.durations.length ? ` · 均耗时 ${(s.durations.reduce((a, b) => a + b, 0) / s.durations.length).toFixed(0)}m` : '';
-        const toneCls = s.failed ? 'bad-text' : s.flaky ? 'ue2e-flaky-text' : 'good-text';
-        return `<div class="e2eg-suite-tile"><span>${esc(s.key)}</span><strong class="${toneCls}">${n(s.passed)}/${n(s.total)}${s.failed ? ` · ${n(s.failed)} 失败` : esc(extra)}</strong></div>`;
+        const toneCls = s.failed ? 'bad-text' : (s.flaky || s.unrun) ? 'ue2e-flaky-text' : 'good-text';
+        return `<div class="e2eg-suite-tile"><span>${esc(s.key)}</span><strong class="${toneCls}">${n(s.passed)}/${n(s.total)}${s.failed ? ` · ${n(s.failed)} 失败` : s.unrun ? ` · ${n(s.unrun)} 未运行` : esc(extra)}</strong></div>`;
       }).join('')}</div>
     </div>` : '';
 
@@ -2314,8 +2456,8 @@
   // case at a time (the metrics have different units, so they never share an axis); other
   // tabs chart the strict pass rate. Rows are grouped by spec file with failures first, and
   // columns without any value are hidden.
-  const SUMMARY_STATUS = { passed: ['通过', 'good'], failed: ['失败', 'bad'], flaky: ['重试通过', 'warn'], skipped: ['跳过', ''] };
-  const SUMMARY_ORDER = { failed: 0, flaky: 1, skipped: 2, passed: 3 };
+  const SUMMARY_STATUS = { passed: ['通过', 'good'], failed: ['失败', 'bad'], error: ['报错', 'bad'], flaky: ['重试通过', 'warn'], not_run: ['未运行', 'warn'], unrun: ['未运行', 'warn'], skipped: ['跳过', 'warn'] };
+  const SUMMARY_ORDER = { failed: 0, error: 0, flaky: 1, not_run: 2, unrun: 2, skipped: 2, passed: 3 };
   const summaryTokensText = (v) => {
     const abs = Math.abs(v), text = (x) => Number(x.toFixed(1)).toString();
     return abs >= 1e9 ? `${text(v / 1e9)}B` : abs >= 1e6 ? `${text(v / 1e6)}M` : abs >= 1e3 ? `${text(v / 1e3)}K` : text(v);
@@ -2542,7 +2684,7 @@
           c.tests += 1;
           if (st === 'passed') c.passed += 1;
           else if (st === 'flaky') c.flaky += 1;
-          else if (st === 'skipped') c.skipped += 1;
+          else if (st === 'skipped' || st === 'not_run' || st === 'unrun' || !st) c.skipped += 1;
           else c.failed += 1;
         }
         if (c.tests > 0) byRun.set(rid, c);
@@ -2637,6 +2779,54 @@
         if (cases.has(key) && UE2E_RANK[outcome] >= UE2E_RANK[cases.get(key).outcome]) continue;
         cases.set(key, { key, slice: slice.slice, file, title: c.title, outcome, durationMs: c.duration_ms, attempts: c.attempts, project: c.project || '',
           error: c.error || '', steps: Array.isArray(c.steps) ? c.steps : [], html: c.html, record });
+      }
+    }
+    const runJobs = STATE.nightlyRunJobs[`${record.run_id}-1`]
+      || Object.entries(STATE.nightlyRunJobs).find(([k, v]) => k.startsWith(`${record.run_id}-`) && Array.isArray(v) && v.length)?.[1]
+      || [];
+    const seenGateJob = new Set();
+    for (const j of runJobs) {
+      const bucket = nightlyJobBucket(j?.name);
+      if (!bucket || (bucket.group !== '基础门禁' && bucket.group !== '多端产物')) continue;
+      const dedupeKey = `${bucket.group}:${bucket.short}`;
+      if (seenGateJob.has(dedupeKey)) continue;
+      seenGateJob.add(dedupeKey);
+      const conc = String(j.conclusion || '').toLowerCase();
+      const outcome = conc === 'success' ? 'pass' : conc === 'skipped' ? 'skipped' : ['failure', 'timed_out', 'cancelled', 'action_required'].includes(conc) ? 'fail' : 'flaky';
+      const failedSteps = (j.steps || []).filter((s) => s.conclusion && !['success', 'skipped'].includes(s.conclusion)).map((s) => s.name);
+      const error = failedSteps.length ? `失败步骤：${failedSteps.join(' → ')}`
+        : outcome === 'fail' ? `Job 结论：${CONCLUSION_NAME[conc] || conc || '失败'}` : '';
+      const key = JSON.stringify([bucket.group, bucket.short, j.name]);
+      cases.set(key, {
+        key, slice: bucket.group, file: bucket.short, title: j.name, outcome,
+        durationMs: j.duration_s != null ? Number(j.duration_s) * 1000 : null,
+        attempts: 1, project: '', error,
+        steps: failedSteps.map((s) => ({ title: s, status: 'failed' })),
+        html: '', externalUrl: j.url || '', isJob: true, record,
+      });
+    }
+    const td = lineSection(STATE.snap, 'tests')?.data;
+    const relTableItem = [...(td?.summary_tables || []), ...(td?.summary_table_history || [])].find(
+      (item) => item?.table && String(item.run_id) === String(record.run_id) && (item.table?.group?.key || '') === 'release',
+    );
+    if (relTableItem?.table) {
+      const relRunUrl = relTableItem.run_url || relTableItem.url || '';
+      for (const row of summaryRows(relTableItem.table)) {
+        const st = String(row.status || '').toLowerCase();
+        const outcome = st === 'passed' ? 'pass' : st === 'flaky' ? 'flaky' : (st === 'skipped' || st === 'not_run' || st === 'unrun' || !st) ? 'skipped' : 'fail';
+        const suite = e2eGateSuite(row);
+        const file = row.name.file || suite.key;
+        const key = JSON.stringify(['L5 Real E2E', row.name.raw]);
+        const hasRealReport = Boolean(e2eGateRealPoints(td, row.name.raw).length || /^(?:da-|DRB-|TC-|PUCT)/i.test(row.name.raw));
+        const href = hasRealReport ? realCaseHref(row.name.raw) : relRunUrl;
+        const scorePart = row.values[0] != null ? `评分 ${SUMMARY_METRICS[0].format(row.values[0])}` : '';
+        cases.set(key, {
+          key, slice: 'L5 Real E2E', file, title: row.name.title, outcome, rawStatus: st,
+          durationMs: row.values[2] != null ? Number(row.values[2]) * 60000 : null,
+          attempts: 1, project: suite.tag || '',
+          error: outcome === 'fail' ? `L5 Real E2E 失败${scorePart ? `（${scorePart}）` : ''}` : '',
+          steps: [], html: '', externalUrl: href, isJob: true, record,
+        });
       }
     }
     return [...cases.values()].sort((a, b) => a.slice.localeCompare(b.slice) || a.file.localeCompare(b.file) || a.title.localeCompare(b.title, 'zh-CN'));
@@ -2965,14 +3155,14 @@
     const view = STATE.uiE2eView, cases = current?.cases;
     const slices = new Map();
     for (const c of cases || []) {
-      const b = slices.get(c.slice) || { slice: c.slice, total: 0, pass: 0, fail: 0, flaky: 0 };
+      const b = slices.get(c.slice) || { slice: c.slice, total: 0, pass: 0, fail: 0, flaky: 0, skipped: 0 };
       b.total += 1;
-      if (c.outcome === 'pass') b.pass += 1; else if (c.outcome === 'fail') b.fail += 1; else if (c.outcome === 'flaky') b.flaky += 1;
+      if (c.outcome === 'pass') b.pass += 1; else if (c.outcome === 'fail') b.fail += 1; else if (c.outcome === 'flaky') b.flaky += 1; else if (c.outcome === 'skipped') b.skipped += 1;
       slices.set(c.slice, b);
     }
-    const summary = [...slices.values()].sort((a, b) => (b.fail + b.flaky) - (a.fail + a.flaky) || a.slice.localeCompare(b.slice));
+    const summary = [...slices.values()].sort((a, b) => (b.fail + b.flaky + b.skipped) - (a.fail + a.flaky + a.skipped) || a.slice.localeCompare(b.slice));
     const catBar = summary.length ? `<div class="ue2e-cat-strip" role="group" aria-label="按 Playwright slice 筛选">${summary.map((s) => {
-      const active = view.category === s.slice, tone = s.fail ? 'bad' : s.flaky ? 'warn' : 'good';
+      const active = view.category === s.slice, tone = s.fail ? 'bad' : (s.flaky || s.skipped) ? 'warn' : 'good';
       return `<button type="button" class="ue2e-cat-chip ${tone}${active ? ' active' : ''}" data-ue2e-cat-pick="${esc(s.slice)}" aria-pressed="${active}"><code>${esc(s.slice)}</code><strong>${s.pass}/${s.total}</strong></button>`;
     }).join('')}${view.category ? '<button type="button" class="btn small" data-ue2e-cat-pick="">清除 slice 筛选</button>' : ''}</div>` : '';
     const changeStrip = diff.prev ? `<div class="ue2e-changes">
@@ -2983,32 +3173,35 @@
         ${diff.recovered.length ? `<span class="ue2e-change-names good-text">恢复：${diff.recovered.slice(0, 6).map((c) => esc(c.title)).join('、')}${diff.recovered.length > 6 ? ' 等' : ''}</span>` : ''}
       </div>` : '';
     const renderList = (rows, kind) => {
-      const flaky = kind === 'flaky';
+      const flaky = kind === 'flaky', skipped = kind === 'skipped';
       return `<div class="ue2e-issue-list">${rows.map((c) => {
         const streak = diff.streaks.get(c.key) || 0, isReg = diff.regressedIds.has(c.key), steps = e2eStepStats(c.steps);
-        const viewer = e2eCaseViewer(current.record, c.slice, c.key, c.html);
+        const viewer = e2eCaseViewer(current.record, c.slice, c.key, c.html) || (/^(?:https:\/\/|\.\/real-e2e\.html\?)/.test(c.externalUrl || '') ? c.externalUrl : '');
         const q = current.qualityCases?.get(`${c.title}|${c.file}`);
         const failedNames = [...steps.failed, ...(q?.failed_checkpoints || [])];
         const chips = failedNames.length ? `<div class="ue2e-issue-cps">${failedNames.slice(0, 6).map((s) => `<span class="ue2e-cp-chip">${esc(s)}</span>`).join('')}</div>` : '';
-        const detail = c.error || (flaky ? '首次执行失败，重试后通过；详见执行记录' : (steps.failed.length ? '' : '用例执行失败，详见执行记录'));
-        return `<article class="ue2e-issue-card ${flaky ? 'flaky' : 'fail'}">
+        const isNotRun = c.rawStatus === 'not_run' || c.rawStatus === 'unrun';
+        const kindBadge = skipped ? badge(isNotRun ? '未运行' : 'SKIPPED', 'warn') : badge(flaky ? 'FLAKY' : 'FAIL', flaky ? 'warn' : 'bad');
+        const detail = c.error || (skipped ? (isNotRun ? '该用例在本次运行中未执行' : '该用例在本次运行中被跳过') : flaky ? '首次执行失败，重试后通过；详见执行记录' : (steps.failed.length ? '' : '用例执行失败，详见执行记录'));
+        return `<article class="ue2e-issue-card ${flaky || skipped ? 'flaky' : 'fail'}">
           <div class="ue2e-issue-top">
-            <div class="ue2e-issue-title">${badge(flaky ? 'FLAKY' : 'FAIL', flaky ? 'warn' : 'bad')}${isReg ? badge('本次新增退化', 'bad') : streak >= 2 ? badge(`连续 ${streak} 次异常`, 'warn') : ''}<strong>${esc(c.title)}</strong><code>${esc(c.file)}</code></div>
-            <div class="ue2e-issue-meta">${q?.score != null ? `<span class="ue2e-tag">AI ${q.score}${q.verdict ? ` · ${esc(q.verdict)}` : ''}</span>` : ''}<span class="ue2e-tag">${esc(c.slice)}</span><span>步骤 ${steps.passed}/${steps.total}</span><span>${esc(msText(c.durationMs))}</span>${c.project ? `<code>${esc(c.project)}</code>` : ''}${viewer ? `<a class="btn small" href="${esc(viewer)}" target="_blank" rel="noopener">执行记录 ↗</a>` : ''}</div>
+            <div class="ue2e-issue-title">${kindBadge}${!skipped && isReg ? badge('本次新增退化', 'bad') : !skipped && streak >= 2 ? badge(`连续 ${streak} 次异常`, 'warn') : ''}<strong>${esc(c.title)}</strong><code>${esc(c.file)}</code></div>
+            <div class="ue2e-issue-meta">${q?.score != null ? `<span class="ue2e-tag">AI ${q.score}${q.verdict ? ` · ${esc(q.verdict)}` : ''}</span>` : ''}<span class="ue2e-tag">${esc(c.slice)}</span>${!c.isJob ? `<span>步骤 ${steps.passed}/${steps.total}</span>` : ''}<span>${esc(msText(c.durationMs))}</span>${c.project ? `<code>${esc(c.project)}</code>` : ''}${viewer ? `<a class="btn small" href="${esc(viewer)}" target="_blank" rel="noopener">${c.isJob ? '日志 ↗' : '执行记录 ↗'}</a>` : ''}</div>
           </div>${chips}${detail ? `<p class="ue2e-issue-detail">${esc(detail)}</p>` : ''}</article>`;
       }).join('')}</div>`;
     };
     let body = catBar + changeStrip;
-    const failed = (cases || []).filter((c) => c.outcome === 'fail'), flaky = (cases || []).filter((c) => c.outcome === 'flaky');
+    const failed = (cases || []).filter((c) => c.outcome === 'fail'), flaky = (cases || []).filter((c) => c.outcome === 'flaky'), skipped = (cases || []).filter((c) => c.outcome === 'skipped');
     if (!cases) {
       body += `<div class="muted" role="status">${loading ? '正在读取本次运行的执行记录…' : '该次运行的执行记录暂不可读取，无法列出逐用例结果。'}</div>`;
-    } else if (!failed.length && !flaky.length) {
+    } else if (!failed.length && !flaky.length && !skipped.length) {
       body += cases.length
-        ? `<div class="ue2e-all-pass"><strong>✓ 全部 ${n(cases.length)} 个用例通过</strong><span>失败 0 · 重试通过 0 · 跳过 ${n((cases || []).filter((c) => c.outcome === 'skipped').length)}</span></div>`
+        ? `<div class="ue2e-all-pass"><strong>✓ 全部 ${n(cases.length)} 个用例通过</strong><span>失败 0 · 重试通过 0 · 跳过 0</span></div>`
         : empty('该次运行没有产生逐用例结果，请查看 GitHub Actions 日志。');
     } else {
       if (failed.length) body += `<div class="ue2e-issue-group"><h4>失败用例 · FAIL <span class="sub">${n(failed.length)} 个（优先排查产品或回归缺陷）</span></h4>${renderList(failed, 'fail')}</div>`;
       if (flaky.length) body += `<div class="ue2e-issue-group"><h4>重试后通过 · FLAKY <span class="sub">${n(flaky.length)} 个（首次失败、重试通过，与失败分开统计）</span></h4>${renderList(flaky, 'flaky')}</div>`;
+      if (skipped.length) body += `<div class="ue2e-issue-group"><h4>未执行或跳过的用例 · NOT_RUN / SKIPPED <span class="sub">${n(skipped.length)} 个（本次未执行或被跳过，建议确认是否符合预期）</span></h4>${renderList(skipped, 'skipped')}</div>`;
     }
     if (diff.ranked.length) {
       body += `<details class="ue2e-hotspots"><summary>窗口内高频异常用例排行 <span class="sub">共 ${n(diff.ranked.length)} 个用例出现过失败或重试</span></summary>${table('t-ue2e-hotspots', [
@@ -3072,7 +3265,7 @@
         if (!c) return '<td class="ue2e-cell empty"><span class="muted">·</span></td>';
         winRun += 1;
         if (c.outcome === 'pass') winPass += 1;
-        const steps = e2eStepStats(c.steps), href = e2eCaseViewer(run.record, c.slice, c.key, c.html);
+        const steps = e2eStepStats(c.steps), href = e2eCaseViewer(run.record, c.slice, c.key, c.html) || (/^(?:https:\/\/|\.\/real-e2e\.html\?)/.test(c.externalUrl || '') ? c.externalUrl : '');
         const q = run.qualityCases?.get(`${c.title}|${c.file}`);
         const detail = [
           `${run.day}${run.time ? ` ${run.time}` : ''} · ${c.title} (${c.file})`,
@@ -3110,12 +3303,26 @@
   // Counts-only tiles for boards that publish artifact totals but no per-case e2e records.
   function testsInventoryTiles(d) {
     const tree = d?.tree, inv = Array.isArray(d?.inventory) ? d.inventory : [];
-    const ut = d?.executed?.find((e) => e.artifact.startsWith('ut'));
+    const ut = d?.executed?.find((e) => e.artifact.startsWith('ut') && e.totals?.tests != null)
+      || d?.executed?.find((e) => e.artifact === 'ut-results')
+      || d?.executed?.find((e) => e.artifact.startsWith('ut'));
+    const st = d?.executed?.find((e) => e.artifact.startsWith('st') && e.totals?.tests != null)
+      || d?.executed?.find((e) => e.artifact === 'st-results')
+      || d?.executed?.find((e) => e.artifact.startsWith('st'));
+    const utStHas = Boolean(ut?.totals || st?.totals);
+    const utStTests = (Number(ut?.totals?.tests) || 0) + (Number(st?.totals?.tests) || 0);
+    const utStPassed = (Number(ut?.totals?.passed) || 0) + (Number(st?.totals?.passed) || 0);
+    const utStFailed = (Number(ut?.totals?.failed) || 0) + (Number(st?.totals?.failed) || 0);
+    const utStSkipped = (Number(ut?.totals?.skipped) || 0) + (Number(st?.totals?.skipped) || 0);
+    const utStParts = [
+      ut?.totals ? `UT ${n(ut.totals.passed)}/${n(ut.totals.tests)}` : '',
+      st?.totals ? `ST ${n(st.totals.passed)}/${n(st.totals.tests)}` : '',
+    ].filter(Boolean);
     const e2e = d?.executed?.find((e) => e.layer === 'e2e' && !e.artifact.startsWith('real-e2e-results'));
     return tiles([
       { label: '测试文件（仓库树）', value: n(tree?.total), sub: tree ? `来源 ${esc(d.tree_source)}` : '文件树不可用' },
       { label: '有测试的包', value: tree && inv.length ? `${inv.filter((p) => p.tested).length}<small>/ ${inv.length}</small>` : '—', tone: inv.length ? (inv.some((p) => !p.tested) ? 'warn' : 'good') : '' },
-      { label: 'CI 最近 UT 用例', value: n(ut?.totals?.tests), sub: ut?.totals ? `${n(ut.totals.passed)} 通过 · ${n(ut.totals.failed)} 失败 · ${n(ut.totals.skipped)} 跳过` : ut ? '产物存在但没有解析出用例数' : '无产物', tone: ut?.totals?.failed ? 'bad' : ut?.totals ? 'good' : '' },
+      { label: 'CI 最近 UT & ST 用例', value: utStHas ? n(utStTests) : '—', sub: utStHas ? `${utStParts.join(' · ')} · ${n(utStPassed)} 通过 · ${n(utStFailed)} 失败 · ${n(utStSkipped)} 跳过` : (ut || st) ? '产物存在但没有解析出用例数' : '无产物', tone: utStFailed ? 'bad' : utStHas ? 'good' : '' },
       { label: 'CI 最近 E2E 用例', value: n(e2e?.totals?.tests), sub: e2e?.totals ? `${n(e2e.totals.passed)} 通过 · ${n(e2e.totals.failed)} 失败/超时 · ${n(e2e.totals.skipped)} 跳过 · ${n(e2e.totals.flaky)} 重试通过` : e2e ? '产物存在但没有解析出用例数' : '无产物', tone: e2e?.totals?.failed ? 'bad' : e2e?.totals ? 'good' : '' },
     ]);
   }
@@ -3124,6 +3331,9 @@
     const wrap = (body) => `<div id="ui-e2e" data-ui-e2e class="ue2e-section">${body}</div>`;
     const hasData = e2eHasData;
     const { line, every, all, branches, branchCounts, branchRuns, days, desc, current, prev, diff, loading, unreadable } = e2eBoardModel();
+    for (const run of desc.slice(0, 14)) {
+      if (run?.record?.run_id) loadNightlyRunJobs(run.record.run_id, 1);
+    }
     if (!STATE.e2e || !all.length) {
       const others = every.length - all.length;
       const why = !STATE.snap ? '暂无数据' : !STATE.e2e ? '尚未读取到 E2E 执行记录'
@@ -3149,7 +3359,21 @@
         <div class="seg" role="group" aria-label="趋势时间范围">${[[7, '7天'], [14, '14天'], [30, '30天'], [0, '全部']].map(([value, label]) => `<button type="button" class="${Number(view.range) === value ? 'on' : ''}" data-ue2e-range="${value}">${label}</button>`).join('')}</div>
       </div>
     </div>${branchBar}`;
-    const ut = d?.executed?.find((e) => e.artifact.startsWith('ut'));
+    const ut = d?.executed?.find((e) => e.artifact.startsWith('ut') && e.totals?.tests != null)
+      || d?.executed?.find((e) => e.artifact === 'ut-results')
+      || d?.executed?.find((e) => e.artifact.startsWith('ut'));
+    const st = d?.executed?.find((e) => e.artifact.startsWith('st') && e.totals?.tests != null)
+      || d?.executed?.find((e) => e.artifact === 'st-results')
+      || d?.executed?.find((e) => e.artifact.startsWith('st'));
+    const utStHas = Boolean(ut?.totals || st?.totals);
+    const utStTests = (Number(ut?.totals?.tests) || 0) + (Number(st?.totals?.tests) || 0);
+    const utStPassed = (Number(ut?.totals?.passed) || 0) + (Number(st?.totals?.passed) || 0);
+    const utStFailed = (Number(ut?.totals?.failed) || 0) + (Number(st?.totals?.failed) || 0);
+    const utStSkipped = (Number(ut?.totals?.skipped) || 0) + (Number(st?.totals?.skipped) || 0);
+    const utStParts = [
+      ut?.totals ? `UT ${n(ut.totals.passed)}/${n(ut.totals.tests)}` : '',
+      st?.totals ? `ST ${n(st.totals.passed)}/${n(st.totals.tests)}` : '',
+    ].filter(Boolean);
     const fmtPctClean = (v) => (v == null ? '—' : v === 0 ? '0%' : v === 100 ? '100%' : `${v.toFixed(1)}%`);
     const failRate = current.executed > 0 ? (t.failed / current.executed) * 100 : null;
     const retryPassRate = current.executed > 0 ? ((t.passed + t.flaky) / current.executed) * 100 : null;
@@ -3188,7 +3412,7 @@
     }
     kpiItems.push(
       { label: current.realTotals ? 'E2E 总用例（Mocked + Real）' : 'Mocked E2E / UI-ST', value: `${n(current.executed)}<small>/ ${n(t.tests)}</small>`, sub: `${current.realTotals ? `Mocked ${n(current.mockedTotals.tests)} + Real ${n(current.realTotals.tests)} · ` : ''}${n(current.record.reports?.length || 0)} 个 slice · 跳过 ${n(t.skipped)}${current.durationS != null ? ` · 运行耗时 ${dur(current.durationS)}` : ''}` },
-      { label: 'UT 单元测试', value: n(ut?.totals?.tests), sub: ut?.totals ? `${n(ut.totals.passed)} 通过 · ${n(ut.totals.failed)} 失败 · ${n(ut.totals.skipped)} 跳过` : ut ? '产物存在但没有解析出用例数' : '无产物', tone: ut?.totals?.failed ? 'bad' : ut?.totals ? 'good' : '' },
+      { label: 'UT & ST 测试用例', value: utStHas ? n(utStTests) : '—', sub: utStHas ? `${utStParts.join(' · ')} · ${n(utStPassed)} 通过 · ${n(utStFailed)} 失败 · ${n(utStSkipped)} 跳过` : (ut || st) ? '产物存在但没有解析出用例数' : '无产物', tone: utStFailed ? 'bad' : utStHas ? 'good' : '' },
     );
     const kpis = tiles(kpiItems);
     const notices = (loading ? `<div class="muted" role="status">正在读取 ${n(loading)} 份执行记录…</div>` : '') + (unreadable ? `<div class="muted" role="status">${n(unreadable)} 份执行记录暂不可读取，已展示其余可用用例。</div>` : '');
