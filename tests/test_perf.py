@@ -315,3 +315,47 @@ class PerfBackfillQueueTests(unittest.TestCase):
         stored = sync.history.get("runs", "47796489501-1")
         self.assertTrue(any(t.get("perf") for t in stored.get("tests") or []))
         self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
+
+
+    def test_pending_perf_prefers_newest_run_ids(self):
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        # Flood with older Package rows that also need perf ingest.
+        for run_id in range(1000, 1020):
+            row = {
+                "id": run_id, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+                "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+                "branch": "main", "sha": "f" * 40, "created_at": stamp(self.NOW - timedelta(days=20)),
+                "updated_at": stamp(self.NOW - timedelta(days=19)), "url": f"https://example/{run_id}",
+                "pull_requests": [], "tests": [], "jobs": [],
+                "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+            }
+            sync.history.put("runs", row)
+            sync.state["pending"][f"run:{run_id}-1"] = {"due": stamp(self.NOW - timedelta(days=1)), "tries": 0}
+        target = {
+            "id": 47863931278, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+            "branch": "nightly", "sha": "1" * 40, "created_at": stamp(self.NOW - timedelta(hours=1)),
+            "updated_at": stamp(self.NOW - timedelta(minutes=30)), "url": "https://example/47863931278",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        sync.history.put("runs", target)
+        sync.queue_perf_backfill()
+        seen = []
+
+        def details(_gh, _cfg, run, **_kw):
+            seen.append(run["id"])
+            run.update(reports_status="partial", jobs_status="available",
+                       tests=[{"artifact_id": 1, "name": f"perf-metrics-windows-x64-{SHA}", "counts": None,
+                               "status": "available",
+                               "perf": {"machine": "windows-latest-x64", "rows": [
+                                   {"component": "installer", "metric": "size", "durationMs": 1}]}}])
+            return run
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending_perf(count=4)
+        self.assertIn(47863931278, seen[:4])
+        self.assertEqual(seen[0], 47863931278)
