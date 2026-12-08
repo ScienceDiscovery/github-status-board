@@ -52,7 +52,7 @@
   const loadViews = () => { try { return { issues: 'table', prs: 'table', ...JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') }; } catch (e) { return { issues: 'table', prs: 'table' }; } };
   const loadLine = () => { try { return localStorage.getItem(LINE_KEY); } catch (e) { return null; } };
   const loadCovSort = () => { try { return localStorage.getItem(COV_SORT_KEY) === 'lines' ? 'lines' : 'name'; } catch (e) { return 'name'; } };
-  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, hyperbotView: { suite: 'ALL', filter: 'all', q: '', caseRaw: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
+  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', runId: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, hyperbotView: { suite: 'ALL', filter: 'all', q: '', caseRaw: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
   const returnParams = new URLSearchParams(location.search);
   const returnFocus = { line: returnParams.get('returnLine'), caseName: returnParams.get('returnCase'), pending: !!returnParams.get('returnCase'),
     e2eKey: returnParams.get('returnE2E'), e2ePending: !!returnParams.get('returnE2E') };
@@ -859,7 +859,7 @@
     ], d.job_health, { emptyText: '没有可统计的 job' })}</div>`;
     // Keep the run table within the displayed lanes, without a fallback list for hidden categories.
     const visibleIds = new Set((L?.lanes || []).filter((lane) => Object.hasOwn(LANE_SOURCE, lane.key)).flatMap((lane) => lane.days.flatMap((runs) => runs.map((r) => r.id))));
-    const recent = d.recent_runs.filter((r) => visibleIds.has(r.id));
+    const recent = d.recent_runs.filter((r) => r._live || visibleIds.has(r.id));
     const branches = [...new Set(recent.map((r) => r.branch))];
     const f = STATE.filters;
     const runs = f.runBranch ? recent.filter((r) => r.branch === f.runBranch) : recent;
@@ -1180,14 +1180,18 @@
       const familyLabel = REAL_FAMILY_NAME[g.family] || (g.family === 'other' ? '其他 Real E2E' : g.family);
       for (const item of g.items) {
         const byDay = new Map();
+        const byRunId = new Map();
         for (const pt of item.points) {
           const dy = scoreDay(pt.created_at);
           if (!dy) continue;
           daySet.add(dy);
           byDay.set(dy, pt);
-          if (pt.run_id) scoreRunIds.add(String(pt.run_id));
+          if (pt.run_id) {
+            byRunId.set(String(pt.run_id), pt);
+            scoreRunIds.add(String(pt.run_id));
+          }
         }
-        realCases.push({ id: `case:${item.name}`, short: item.name, name: item.name, group: familyLabel, family: g.family, spec: item.spec, points: item.points, byDay });
+        realCases.push({ id: `case:${item.name}`, short: item.name, name: item.name, group: familyLabel, family: g.family, spec: item.spec, points: item.points, byDay, byRunId });
       }
     }
 
@@ -1214,6 +1218,30 @@
       return (Date.parse(cand.created_at) || 0) >= (Date.parse(prev.created_at) || 0);
     };
     const runByDay = new Map();
+    const runsByDay = new Map();
+    const addDayRun = (dy, cand) => {
+      if (!dy || !cand) return;
+      const list = runsByDay.get(dy) || [];
+      const rid = cand.run_id ? String(cand.run_id) : '';
+      const idx = rid ? list.findIndex((x) => String(x.run_id || '') === rid) : -1;
+      if (idx >= 0) {
+        const prev = list[idx];
+        list[idx] = {
+          ...prev,
+          ...cand,
+          run_id: prev.run_id || cand.run_id,
+          created_at: prev.created_at || cand.created_at,
+          conclusion: prev.conclusion || cand.conclusion || '',
+          duration_s: prev.duration_s ?? cand.duration_s ?? null,
+          event: prev.event || cand.event || '',
+          branch: prev.branch || cand.branch || '',
+          url: prev.url || cand.url || '',
+        };
+      } else {
+        list.push(cand);
+      }
+      runsByDay.set(dy, list);
+    };
     const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
     for (const dayRuns of ciDaily?.days || []) {
       for (const r of dayRuns || []) {
@@ -1222,6 +1250,7 @@
         if (!dy) continue;
         daySet.add(dy);
         const cand = { run_id: r.id, attempt: r.attempt || 1, created_at: r.created_at, conclusion: r.conclusion, duration_s: r.duration_s, event: r.event, branch: r.branch, url: r.url, artifact_status: '' };
+        addDayRun(dy, cand);
         if (isBetterRun(runByDay.get(dy), cand)) runByDay.set(dy, cand);
       }
     }
@@ -1230,6 +1259,7 @@
       const dy = scoreDay(r.created_at);
       if (!dy) continue;
       daySet.add(dy);
+      addDayRun(dy, r);
       const prev = runByDay.get(dy);
       if (prev && r.run_id && String(prev.run_id) === String(r.run_id)) {
         runByDay.set(dy, { ...prev, ...r, run_id: prev.run_id });
@@ -1237,14 +1267,23 @@
         runByDay.set(dy, { ...r, run_id: r.run_id || prev?.run_id });
       }
     }
+    for (const er of (STATE.e2e?.records || []).filter(isNightlyE2eRec)) {
+      const dy = scoreDay(er.created_at);
+      if (!dy || !er.run_id) continue;
+      daySet.add(dy);
+      addDayRun(dy, { run_id: er.run_id, attempt: er.attempt || 1, created_at: er.created_at, conclusion: er.conclusion || '', event: er.event || '', branch: er.branch || '', url: er.run_url || '' });
+    }
+    for (const [dy, list] of runsByDay.entries()) {
+      list.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+      runsByDay.set(dy, list);
+    }
 
     let html = sectionHead('Nightly 门禁全景看板', localArtifactPreview ? '本地导入的真实历史产物 · 点击日期回看快照，点击色块查看详情与趋势' : mockPreview ? '本地模拟评分与耗时（预览模式）' : '全景健康墙 + 7/14 天历史回溯 + 底部检查器（点击色块看根因与趋势）');
     const findDayE2eRec = (dy) => {
       const r = runByDay.get(dy);
       const recs = (STATE.e2e?.records || []).filter((er) => er?.status === 'ready' && er.reports?.length);
       if (r?.run_id) {
-        const exact = recs.find((er) => String(er.run_id) === String(r.run_id));
-        if (exact) return exact;
+        return recs.find((er) => String(er.run_id) === String(r.run_id)) || null;
       }
       return recs.find((er) => isNightlyE2eRec(er) && scoreDay(er.created_at) === dy) || null;
     };
@@ -1263,13 +1302,28 @@
     }
 
     const visibleDays = allDays.slice(-range);
-    if (!visibleDays.includes(view.day)) view.day = visibleDays.at(-1) || '';
+    if (!visibleDays.includes(view.day)) { view.day = visibleDays.at(-1) || ''; view.runId = ''; }
     const activeDay = view.day;
-    const activeRun = runByDay.get(activeDay) || null;
+    const activeDayRuns = (runsByDay.get(activeDay) || []).filter((r) => r.run_id);
+    const pickedRun = view.runId ? activeDayRuns.find((r) => String(r.run_id) === String(view.runId)) : null;
+    const activeRun = pickedRun || runByDay.get(activeDay) || activeDayRuns[0] || null;
+    if (activeDay && activeRun) runByDay.set(activeDay, activeRun);
     if (activeRun?.run_id) loadNightlyRunJobs(activeRun.run_id, activeRun.attempt || 1);
 
+    const casePointForDay = (c, dy) => {
+      const r = runByDay.get(dy);
+      if (r?.run_id) {
+        const exact = c.byRunId?.get(String(r.run_id));
+        if (exact) return exact;
+        const pt = c.byDay.get(dy);
+        if (pt && pt.run_id && String(pt.run_id) !== String(r.run_id)) return null;
+        return pt || null;
+      }
+      return c.byDay.get(dy) || null;
+    };
+
     const caseDayStatus = (c, dy) => {
-      const pt = c.byDay.get(dy);
+      const pt = casePointForDay(c, dy);
       if (!pt) return 'empty';
       if (pt.delivery === 'failed') return 'bad';
       if (['error', 'failed'].includes(pt.quality_status)) return 'warn';
@@ -1312,18 +1366,45 @@
       if (/governed/.test(s)) return { short: 'Gov', name: 'L2 Mocked · governed' };
       return null;
     };
+    const reconcileRetryReports = (reports) => {
+      const list = (reports || []).map((rep) => ({
+        slice: rep.slice,
+        totals: {
+          tests: Number(rep.totals?.tests) || 0,
+          passed: Number(rep.totals?.passed) || 0,
+          failed: Number(rep.totals?.failed) || 0,
+          flaky: Number(rep.totals?.flaky) || 0,
+          skipped: Number(rep.totals?.skipped) || 0,
+        },
+      }));
+      const bySlice = new Map(list.map((r) => [r.slice, r]));
+      const merged = [];
+      for (const r of list) {
+        if (typeof r.slice === 'string' && r.slice.endsWith('-retry')) {
+          const base = bySlice.get(r.slice.slice(0, -6));
+          if (base) {
+            const recovered = Math.min(base.totals.failed, r.totals.passed + r.totals.flaky);
+            base.totals.failed -= recovered;
+            base.totals.flaky += recovered;
+            continue;
+          }
+        }
+        merged.push(r);
+      }
+      return merged;
+    };
     const dayE2eRec = findDayE2eRec(activeDay);
     const e2eL2Map = new Map();
-    for (const rep of dayE2eRec?.reports || []) {
+    for (const rep of reconcileRetryReports(dayE2eRec?.reports)) {
       const b = e2eSliceBucket(rep.slice);
       if (!b) continue;
       const cur = e2eL2Map.get(b.short) || { short: b.short, name: b.name, tests: 0, passed: 0, failed: 0, flaky: 0, skipped: 0, slices: [] };
       const t = rep.totals || {};
-      cur.tests += Number(t.tests) || 0;
-      cur.passed += Number(t.passed) || 0;
-      cur.failed += Number(t.failed) || 0;
-      cur.flaky += Number(t.flaky) || 0;
-      cur.skipped += Number(t.skipped) || 0;
+      cur.tests += t.tests;
+      cur.passed += t.passed;
+      cur.failed += t.failed;
+      cur.flaky += t.flaky;
+      cur.skipped += t.skipped;
       cur.slices.push({ slice: rep.slice, totals: t });
       e2eL2Map.set(b.short, cur);
     }
@@ -1455,7 +1536,7 @@
     // 3) Bottom Smart Inspector
     let inspectorHtml = `<div class="muted">${empty('点击上方任意方块查看详情')}</div>`;
     if (selected && selected.kind === 'case') {
-      const pt = selected.byDay.get(activeDay) || null;
+      const pt = casePointForDay(selected, activeDay) || null;
       const latestPt = pt || selected.points.at(-1) || null;
       const st = selected.status;
       const stBadge = st === 'bad' ? badge('✕ 交付失败', 'bad') : st === 'warn' ? badge('▲ 评分异常', 'warn') : st === 'good' ? badge('✓ 交付通过', 'good') : badge('当日未运行', '');
@@ -1475,7 +1556,7 @@
       // Dated status strip (only dates with recorded data for this case)
       const datedDots = runDays.map((dy) => {
         const dst = caseDayStatus(selected, dy), cur = dy === activeDay;
-        const p = selected.byDay.get(dy);
+        const p = casePointForDay(selected, dy);
         const mk = dst === 'bad' ? '✕' : dst === 'warn' ? '▲' : dst === 'good' ? '✓' : '−';
         const scoresTxt = (p?.metrics || []).map((m) => `${m.label} ${scoreText(m)}`).join(' · ');
         const desc = `${dy} · ${REAL_STATUS[realStatus(p.delivery)]} · ${qualityName(p.quality_status)}${scoresTxt ? ` · ${scoresTxt}` : ''} · 耗时 ${msText(p.duration_ms)} · run #${p.run_id}`;
@@ -1572,9 +1653,9 @@
             ));
             if (rec) {
               let f = 0, fl = 0, p = 0;
-              for (const rep of rec.reports || []) {
+              for (const rep of reconcileRetryReports(rec.reports)) {
                 const b = e2eSliceBucket(rep.slice);
-                if (b && b.short === item.short) { f += Number(rep.totals?.failed) || 0; fl += Number(rep.totals?.flaky) || 0; p += Number(rep.totals?.passed) || 0; }
+                if (b && b.short === item.short) { f += rep.totals.failed; fl += rep.totals.flaky; p += rep.totals.passed; }
               }
               if (f + fl + p > 0) {
                 st = f > 0 ? 'bad' : fl > 0 ? 'warn' : 'good';
@@ -1619,20 +1700,24 @@
       if (!Number.isFinite(v) || v < 0) return null;
       return pick.unit === 'ratio' ? Math.min(10, v * 10) : Math.min(10, v / 10);
     };
+    for (const dy of visibleDays) {
+      const r = runByDay.get(dy);
+      if (r?.run_id) loadNightlyRunJobs(r.run_id, r.attempt || 1);
+    }
     const nightlyTrendPts = visibleDays.map((dy) => {
       const r = runByDay.get(dy);
       const e2eRec = findDayE2eRec(dy);
       let mPassed = 0, mFlaky = 0, mFailed = 0, mSkipped = 0;
-      for (const rep of e2eRec?.reports || []) {
-        mPassed += Number(rep.totals?.passed) || 0;
-        mFlaky += Number(rep.totals?.flaky) || 0;
-        mFailed += Number(rep.totals?.failed) || 0;
-        mSkipped += Number(rep.totals?.skipped) || 0;
+      for (const rep of reconcileRetryReports(e2eRec?.reports)) {
+        mPassed += rep.totals.passed;
+        mFlaky += rep.totals.flaky;
+        mFailed += rep.totals.failed;
+        mSkipped += rep.totals.skipped;
       }
-      let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
+      let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0, realFromJobs = false;
       const aiVals = [];
       for (const c of realCases) {
-        const pt = c.byDay.get(dy);
+        const pt = casePointForDay(c, dy);
         if (!pt) continue;
         const qualBad = ['error', 'failed'].includes(pt.quality_status);
         if (pt.delivery === 'passed') rDeliveryPassed += 1;
@@ -1643,6 +1728,16 @@
         const sc = nightlyCaseScore10(pt);
         if (sc != null) aiVals.push(sc);
       }
+      if (rPassed + rFailed === 0 && r?.run_id) {
+        const dJobs = STATE.nightlyRunJobs[`${r.run_id}-${r.attempt || 1}`] || [];
+        const l4Jobs = dJobs.filter((j) => nightlyJobBucket(j.name)?.group === 'L4 Real E2E 分片');
+        for (const j of l4Jobs) {
+          if (j.conclusion === 'success') { rPassed += 1; rDeliveryPassed += 1; }
+          else if (['failure', 'timed_out'].includes(j.conclusion)) { rFailed += 1; aiAnom += 1; }
+          else if (['skipped', 'cancelled'].includes(j.conclusion)) { rSkipped += 1; }
+        }
+        if (rPassed + rFailed > 0) realFromJobs = true;
+      }
       const passed = mPassed + rPassed, flaky = mFlaky, failed = mFailed + rFailed, skipped = mSkipped + rSkipped;
       const executed = passed + flaky + failed;
       const realExec = rPassed + rFailed;
@@ -1650,7 +1745,7 @@
         day: dy, run_id: r?.run_id || e2eRec?.run_id || '',
         passed, flaky, failed, skipped, executed,
         mockedTotal: mPassed + mFlaky + mFailed, mockedPassed: mPassed,
-        realTotal: realExec, realPassed: rPassed,
+        realTotal: realExec, realPassed: rPassed, realFromJobs,
         passRate: executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
@@ -1770,15 +1865,19 @@
       const tone = !activePt ? '' : activePt.passRate === 100 ? 'good' : activePt.failed ? 'bad' : 'warn';
       const kpiSub = !activePt ? '暂无可用 Nightly 用例数据'
         : `首次通过 ${n(activePt.passed)} / ${n(activePt.executed)} · ${n(activePt.failed)} FAIL · ${n(activePt.flaky)} FLAKY`
-          + (activePt.mockedTotal && activePt.realTotal ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real ${n(activePt.realPassed)}/${n(activePt.realTotal)}）` : '');
+          + (activePt.mockedTotal && activePt.realTotal
+            ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · ${activePt.realFromJobs ? 'Real 分片' : 'Real'} ${n(activePt.realPassed)}/${n(activePt.realTotal)}）`
+            : activePt.mockedTotal && !activePt.realTotal
+              ? `（仅 Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real E2E 评分产物缺失）`
+              : '');
       const aiTone = !activeAiPt ? '' : activeAiPt.aiAvg >= 8 ? 'good' : activeAiPt.aiAvg >= 6 ? 'warn' : 'bad';
       const aiSub = !activeAiPt ? '所选窗口内暂无 Real E2E AI 评分'
-        : `${activeAiPt.day} · 已评分 ${n(activeAiPt.aiScored)} 场景 · 异常 ${n(activeAiPt.aiAnom)}（DRB / TC / PUCT）`;
+        : `${activeAiPt.day}${activeAiPt.run_id ? ` · #${activeAiPt.run_id}` : ''} · 已评分 ${n(activeAiPt.aiScored)} 场景 · 异常 ${n(activeAiPt.aiAnom)}（DRB / TC / PUCT）`;
       nightlyTrendHtml = `<div class="ngw-kpis">
         <div class="card ngw-rate-kpi">
           <div class="label"><span>Nightly 严格通过率</span>${ue2eDelta(activePt?.passRate ?? null, prevPt?.passRate ?? null, { suffix: '%' })}</div>
           <div class="value ${tone ? `${tone}-text` : ''}">${activePt?.passRate != null ? pct(activePt.passRate) : '—'}</div>
-          <div class="foot">${esc(activePt?.day || activeDay || '—')} · ${esc(kpiSub)}</div>
+          <div class="foot">${esc(activePt?.day || activeDay || '—')}${activePt?.run_id ? ` · #${esc(activePt.run_id)}` : ''} · ${esc(kpiSub)}</div>
         </div>
         <div class="card ngw-rate-kpi">
           <div class="label"><span>Nightly AI 综合均分</span>${ue2eDelta(activeAiPt?.aiAvg ?? null, prevAiPt?.aiAvg ?? null, { digits: 2 })}</div>
@@ -1803,7 +1902,7 @@
     // 1.8) Nightly current issues & skipped/unrun focus panel (placed above panoramic wall)
     const ngwFailed = [], ngwFlaky = [], ngwSkipped = [];
     for (const c of realCases) {
-      const pt = c.byDay.get(activeDay);
+      const pt = casePointForDay(c, activeDay);
       if (!pt) {
         ngwSkipped.push({
           badgeText: '未运行', tone: 'warn', cardCls: 'flaky',
@@ -1836,14 +1935,36 @@
       }
     }
     const dayStepsDoc = dayE2eRec ? STATE.e2eSteps[e2eDataKey(dayE2eRec)] : null;
+    const stepSliceNames = new Set((dayStepsDoc?.slices || []).map((sl) => sl?.slice).filter((s) => typeof s === 'string'));
+    const retriedPassedKeys = new Set();
+    for (const sl of dayStepsDoc?.slices || []) {
+      if (typeof sl?.slice !== 'string' || !sl.slice.endsWith('-retry') || !Array.isArray(sl.cases)) continue;
+      const baseSlice = sl.slice.slice(0, -6);
+      if (!stepSliceNames.has(baseSlice)) continue;
+      for (const c of sl.cases) {
+        if (!c || typeof c.title !== 'string') continue;
+        if (c.status === 'passed' || c.status === 'flaky') {
+          const file = typeof c.file === 'string' ? c.file : '';
+          retriedPassedKeys.add(`${baseSlice}||${file}||${c.title}`);
+        }
+      }
+    }
     for (const sl of dayStepsDoc?.slices || []) {
       if (typeof sl?.slice !== 'string' || !Array.isArray(sl.cases)) continue;
+      if (sl.slice.endsWith('-retry') && stepSliceNames.has(sl.slice.slice(0, -6))) continue;
       for (const c of sl.cases) {
         if (!c || typeof c.title !== 'string') continue;
         const file = typeof c.file === 'string' ? c.file : '';
         const key = JSON.stringify([sl.slice, file, c.title]);
         const viewer = e2eCaseViewer(dayE2eRec, sl.slice, key, c.html);
-        if (c.status === 'failed') {
+        if (c.status === 'failed' && retriedPassedKeys.has(`${sl.slice}||${file}||${c.title}`)) {
+          ngwFlaky.push({
+            badgeText: 'FLAKY', tone: 'warn', cardCls: 'flaky',
+            title: c.title, sub: file, tag: sl.slice,
+            detail: '首次执行失败，-retry 重试后通过',
+            href: viewer, linkLabel: '执行记录 ↗', durText: msText(c.duration_ms),
+          });
+        } else if (c.status === 'failed') {
           ngwFailed.push({
             badgeText: 'FAIL', tone: 'bad', cardCls: 'fail',
             title: c.title, sub: file, tag: sl.slice,
@@ -1911,6 +2032,16 @@
     }
     const nightlyIssuesHtml = `<div class="card ue2e-issues-card ngw-issues-card"><h3>当前问题与回退聚焦 <span class="sub">${esc(activeDay || '最新')} Nightly · 失败 / 异常与未执行 / 跳过分列展示</span></h3>${nightlyIssuesBody}</div>`;
 
+    const sameDayRunsHtml = activeDayRuns.length > 1
+      ? `<div class="ngw-run-picker" role="group" aria-label="当日多次运行切换"><span class="muted small">${esc(activeDay)} 共 ${n(activeDayRuns.length)} 次运行：</span>${activeDayRuns.map((r) => {
+          const isOn = activeRun && String(r.run_id) === String(activeRun.run_id);
+          const timeStr = r.created_at ? new Date(Date.parse(r.created_at) + 8 * 3600000).toISOString().slice(11, 16) : '';
+          const evLbl = r.event === 'workflow_dispatch' ? '手动' : r.event === 'schedule' ? '定时' : (r.event || '');
+          const resLbl = CONCLUSION_NAME[r.conclusion] || r.conclusion || '运行中';
+          return `<button type="button" class="btn small${isOn ? ' primary' : ''}" data-ngw-run="${esc(r.run_id)}">${esc(timeStr)} ${esc(evLbl)} · ${esc(resLbl)} (#${esc(r.run_id)})</button>`;
+        }).join('')}</div>`
+      : '';
+
     return `${html}<div class="ngw-board">
       <div class="card ngw-cal">
         <div class="ngw-cal-top">
@@ -1918,6 +2049,7 @@
           <div class="seg" role="group" aria-label="切换时间窗口">${[7, 14].map((r) => `<button type="button" class="${range === r ? 'on' : ''}" data-ngw-range="${r}">近 ${r} 天</button>`).join('')}</div>
         </div>
         <div class="ngw-day-strip">${dayStripHtml}</div>
+        ${sameDayRunsHtml}
       </div>
       ${nightlyTrendHtml}
       ${nightlyIssuesHtml}
@@ -2425,6 +2557,7 @@
         } finally {
           STATE.e2eLoading.delete(key);
           renderE2EHistory();
+          rerenderNightlyWall();
         }
       }
     }));
@@ -3953,8 +4086,16 @@
     }
 
     const allRuns = source.runs.map((r) => ({ ...r, day: r.day || scoreDay(r.created_at) || '', gate: String(r.gate || 'nightly').toLowerCase(), machine: String(r.machine || 'default') }));
-    const machines = [...new Set(allRuns.map((r) => r.machine))];
-    if (!machines.includes(view.machine)) view.machine = machines[0] || '';
+    const dataMachines = [...new Set(allRuns.map((r) => r.machine))];
+    const machines = [...dataMachines];
+    if (!usingDemo) {
+      if (!machines.some((m) => /win/i.test(m))) machines.push('windows-latest-x64');
+      if (!machines.some((m) => /mac/i.test(m))) machines.push('macos-15-arm64');
+      if (!machines.some((m) => /linux/i.test(m))) machines.push('linux-x64');
+    }
+    const machineOrder = (m) => (/win/i.test(m) ? 0 : /mac/i.test(m) ? 1 : /linux/i.test(m) ? 2 : 3);
+    machines.sort((a, b) => machineOrder(a) - machineOrder(b) || a.localeCompare(b));
+    if (!machines.includes(view.machine)) view.machine = dataMachines[0] || machines[0] || '';
     const gates = [...new Set(allRuns.filter((r) => r.machine === view.machine).map((r) => r.gate))];
     if (view.gate !== 'all' && !gates.includes(view.gate)) view.gate = 'all';
 
@@ -4047,15 +4188,18 @@
       <div class="ngw-cal-top">
         <div class="ngw-cal-left">
           <strong>同机位近 ${n(range)} 天性能门禁日历</strong>
-          <span class="muted">${activeRun ? `${activeDay} · Run #${esc(activeRun.run_id)} · ${esc(activeRun.gate)}` : `${activeDay || '—'} · 当日未运行`}</span>
+          <span class="muted">${activeRun ? `${activeDay} · Run #${esc(activeRun.run_id)} · ${esc(activeRun.gate)}` : `${activeDay || '—'} · 暂无该机位实测数据`}</span>
         </div>
         <div class="perf-ctrl-group">
-          <div class="seg" role="group" aria-label="切换机位">${machines.map((m) => `<button type="button" class="${view.machine === m ? 'on' : ''}" data-perf-machine="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+          <div class="seg" role="group" aria-label="切换机位">${machines.map((m) => {
+            const hasData = dataMachines.includes(m);
+            return `<button type="button" class="${view.machine === m ? 'on' : ''}" data-perf-machine="${esc(m)}">${esc(m)}${hasData ? '' : ' (待采集)'}</button>`;
+          }).join('')}</div>
           <div class="seg" role="group" aria-label="切换门禁">${[['all', '全部门禁'], ['nightly', 'Nightly'], ['release', 'Release']].map(([k, lbl]) => `<button type="button" class="${view.gate === k ? 'on' : ''}" data-perf-gate="${k}">${lbl}</button>`).join('')}</div>
           <div class="seg" role="group" aria-label="切换时间窗口">${[7, 14].map((r) => `<button type="button" class="${range === r ? 'on' : ''}" data-perf-range="${r}">近 ${r} 天</button>`).join('')}</div>
         </div>
       </div>
-      <div class="ngw-day-strip">${dayStrip}</div>
+      <div class="ngw-day-strip">${dayStrip || '<span class="muted small">当前分支线尚未采集到该机位的 perf-metrics 产物</span>'}</div>
     </div>`;
 
     // 2x3 Six-Metric Cards
@@ -4155,10 +4299,19 @@
     const machineNotes = [];
     if (usingDemo) {
       machineNotes.push('当前为六指标契约示例预览（含 linux-x64 假数据），非 CI 实测；关闭示例预览后仅显示已采集机位。');
+    } else if (!dataMachines.includes(view.machine)) {
+      const platHint = /mac/i.test(view.machine) ? 'perf-metrics-macos-*' : /linux/i.test(view.machine) ? 'perf-metrics-linux-*' : 'perf-metrics-windows-*';
+      machineNotes.push(`当前分支线（${line || 'main'}）尚未采集到 ${view.machine} 的 ${platHint} 产物（近期 CI 尚未成功上传该平台产物），待 CI 上传后将自动展示实测数据。`);
     } else {
-      if (!machines.some((m) => /linux/i.test(m))) {
-        machineNotes.push('Linux 暂无 perf-metrics 产物（CI 未上传），机位列表不含 linux。');
-      } else if (/linux/i.test(view.machine) && missingLaunch.length) {
+      const missingPlats = [
+        !dataMachines.some((m) => /mac/i.test(m)) ? 'macOS' : '',
+        !dataMachines.some((m) => /linux/i.test(m)) ? 'Linux' : '',
+        !dataMachines.some((m) => /win/i.test(m)) ? 'Windows' : '',
+      ].filter(Boolean);
+      if (missingPlats.length) {
+        machineNotes.push(`${missingPlats.join(' / ')} 当前分支线暂无 perf-metrics 产物（CI 尚未成功上传），可在上方机位栏切换查看待采集状态。`);
+      }
+      if (/linux/i.test(view.machine) && missingLaunch.length) {
         machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只上传 size/extract/uninstall，不写 sessions.json；不是看板漏收。`);
       }
       if (/win/i.test(view.machine) && missingLaunch.length) {
@@ -4369,6 +4522,268 @@
     });
   }
 
+  // ------------------------------------------------------------ per-tab live GitHub refresh
+  const LIVE_REFRESH = {};
+  const LIVE_REFRESH_LABELS = {
+    issues: '从 GitHub 实时刷新 Issue',
+    prs: '从 GitHub 实时刷新 PR',
+    ci: '从 GitHub 实时刷新 CI',
+    tests: '实时刷新 E2E 与最新运行',
+    perf: '实时刷新性能快照与最新运行',
+  };
+  function liveRefreshBar(tabKey) {
+    const st = LIVE_REFRESH[tabKey] || {};
+    const label = LIVE_REFRESH_LABELS[tabKey] || '从 GitHub 实时刷新';
+    return `<div class="live-refresh-bar">
+      <button type="button" class="btn small" data-live-refresh="${tabKey}"${st.loading ? ' disabled' : ''}>${st.loading ? '拉取中…' : `↻ ${label}`}</button>
+      <span class="live-refresh-msg ${st.tone || ''}">${esc(st.message || '')}</span>
+    </div>`;
+  }
+  function liveGhHeaders() {
+    const h = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    try {
+      const tok = (localStorage.getItem('gsb.github.pat.v1') || '').trim();
+      if (tok) h.Authorization = `Bearer ${tok}`;
+    } catch (e) { /* n/a */ }
+    return h;
+  }
+  async function liveGhGet(url) {
+    const r = await fetch(url, { headers: liveGhHeaders() });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(r.status === 403 ? 'GitHub API 限流或无权限（可先在 Issue 抽屉配置 PAT）' : (d.message || `HTTP ${r.status}`));
+    }
+    return r.json();
+  }
+  function parseCompletionDateLive(body) {
+    const m = String(body || '').match(/(?:^|\n)#{2,4}\s*(?:Target Completion Date(?:\s*\(完成时间\))?|完成时间)\s*\r?\n+\s*(\d{4}-\d{2}-\d{2})\b/i);
+    return m ? m[1] : null;
+  }
+  function daysSinceIso(iso) {
+    if (!iso) return null;
+    const ms = Date.now() - Date.parse(iso);
+    return Number.isFinite(ms) ? Math.max(0, Math.round((ms / 86400000) * 10) / 10) : null;
+  }
+  async function runLiveRefresh(tabKey) {
+    const snap = STATE.snap;
+    const repo = snap?.repo;
+    if (!snap || !repo) return;
+    LIVE_REFRESH[tabKey] = { loading: true, tone: '', message: '正在从 GitHub 拉取最新数据…' };
+    renderTabs();
+    const nowLabel = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    try {
+      if (tabKey === 'issues') {
+        const openRaw = [];
+        for (let page = 1; page <= 5; page++) {
+          const batch = await liveGhGet(`https://api.github.com/repos/${repo}/issues?state=open&sort=updated&direction=desc&per_page=100&page=${page}`);
+          if (!Array.isArray(batch) || !batch.length) break;
+          for (const it of batch) if (!it.pull_request) openRaw.push(it);
+          if (batch.length < 100) break;
+        }
+        const since30 = new Date(Date.now() - 30 * 86400000).toISOString();
+        const closedBatch = await liveGhGet(`https://api.github.com/repos/${repo}/issues?state=closed&since=${encodeURIComponent(since30)}&sort=updated&direction=desc&per_page=50&page=1`).catch(() => []);
+        const closedRaw = Array.isArray(closedBatch) ? closedBatch.filter((it) => !it.pull_request && it.closed_at) : [];
+        const labelBatch = await liveGhGet(`https://api.github.com/repos/${repo}/labels?per_page=100&page=1`).catch(() => []);
+        const toSlim = (it) => {
+          const body = String(it.body || '').slice(0, 1200);
+          return {
+            number: it.number, title: it.title, url: it.html_url, state: it.state,
+            author: it.user?.login || null,
+            labels: (it.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
+            assignees: (it.assignees || []).map((a) => a.login).filter(Boolean),
+            milestone: it.milestone?.title || null, comments: it.comments || 0,
+            created_at: it.created_at, updated_at: it.updated_at, closed_at: it.closed_at || null,
+            target_completion_date: parseCompletionDateLive(it.body),
+            age_days: daysSinceIso(it.created_at), idle_days: daysSinceIso(it.updated_at),
+            body,
+          };
+        };
+        const openIssues = openRaw.map(toSlim);
+        const closedIssues = closedRaw.map(toSlim);
+        const secData = (snap.sections.issues ||= { status: 'ok', data: {} }).data;
+        secData.items = openIssues;
+        secData.open_count = openIssues.length;
+        secData.preview_total = openIssues.length;
+        secData.closed_recent = closedIssues;
+        secData.recent = [...openIssues].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || '')).slice(0, 15);
+        if (Array.isArray(labelBatch) && labelBatch.length) {
+          const catalog = [...new Set(labelBatch.map((l) => l.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+          secData.label_catalog = catalog;
+          if (snap.board?.facets) snap.board.facets.repo_labels = catalog;
+        }
+        if (snap.board?.items) {
+          const existingById = new Map(snap.board.items.map((x) => [x.id, x]));
+          const prItems = snap.board.items.filter((x) => x.kind !== 'issue');
+          const issueBoardItems = [...openIssues, ...closedIssues].map((it) => {
+            const id = `issue:${it.number}`;
+            const prev = existingById.get(id) || {};
+            return {
+              ...prev,
+              id, kind: 'issue', number: it.number, title: it.title, url: it.url, state: it.state,
+              author: it.author, labels: it.labels, assignees: it.assignees, milestone: it.milestone,
+              comments: it.comments, created_at: it.created_at, updated_at: it.updated_at, closed_at: it.closed_at,
+              target_completion_date: it.target_completion_date, age_days: it.age_days, idle_days: it.idle_days,
+              linked: prev.linked || [], draft: false, review_decision: null, ci_state: null, merged: false,
+            };
+          });
+          snap.board.items = [...issueBoardItems, ...prItems];
+        }
+        snap.details ||= {};
+        for (const it of [...openIssues, ...closedIssues]) {
+          const id = `issue:${it.number}`;
+          snap.details[id] = { ...(snap.details[id] || { cross_references: [] }), body: it.body };
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${openIssues.length} 条开放 Issue + ${closedIssues.length} 条近期关闭（${nowLabel}）` };
+      } else if (tabKey === 'prs') {
+        const openRaw = [];
+        for (let page = 1; page <= 3; page++) {
+          const batch = await liveGhGet(`https://api.github.com/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`);
+          if (!Array.isArray(batch) || !batch.length) break;
+          openRaw.push(...batch);
+          if (batch.length < 100) break;
+        }
+        const closedRaw = await liveGhGet(`https://api.github.com/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50&page=1`).catch(() => []);
+        const secData = (snap.sections.prs ||= { status: 'ok', data: {} }).data;
+        const prevPrByNum = new Map([...(secData.items || []), ...(secData.recent_merged || []), ...(secData.recent_closed_unmerged || [])].map((p) => [p.number, p]));
+        const toPr = (p) => {
+          const prev = prevPrByNum.get(p.number) || {};
+          return {
+            ...prev,
+            number: p.number, title: p.title, url: p.html_url, state: p.state, draft: !!p.draft,
+            author: p.user?.login || null,
+            labels: (p.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
+            assignees: (p.assignees || []).map((a) => a.login).filter(Boolean),
+            comments: p.comments ?? prev.comments ?? 0, created_at: p.created_at, updated_at: p.updated_at,
+            closed_at: p.closed_at || null, merged_at: p.merged_at || null,
+            head: p.head?.ref || null, base: p.base?.ref || null,
+            age_days: daysSinceIso(p.created_at), idle_days: daysSinceIso(p.updated_at),
+            linked_issues: prev.linked_issues || [],
+            review_decision: prev.review_decision || 'NONE',
+            mergeable: prev.mergeable || 'UNKNOWN',
+            ci: prev.ci && typeof prev.ci === 'object' ? prev.ci : { state: null, checks: [] },
+          };
+        };
+        const openPrs = openRaw.map(toPr);
+        const closedPrs = (Array.isArray(closedRaw) ? closedRaw : []).map(toPr);
+        secData.items = openPrs;
+        secData.open_count = openPrs.length;
+        secData.draft_count = openPrs.filter((p) => p.draft).length;
+        secData.preview_total = openPrs.length;
+        secData.recent_merged = closedPrs.filter((p) => p.merged_at);
+        secData.recent_closed_unmerged = closedPrs.filter((p) => !p.merged_at);
+        if (snap.board?.items) {
+          const existingById = new Map(snap.board.items.map((x) => [x.id, x]));
+          const issueItems = snap.board.items.filter((x) => x.kind !== 'pr');
+          const prBoardItems = [...openPrs, ...closedPrs].map((p) => {
+            const id = `pr:${p.number}`;
+            const prev = existingById.get(id) || {};
+            const merged = !!p.merged_at;
+            return {
+              ...prev,
+              id, kind: 'pr', number: p.number, title: p.title, url: p.url,
+              state: p.state === 'closed' || merged ? 'closed' : 'open',
+              author: p.author, labels: p.labels, assignees: p.assignees, milestone: null,
+              comments: p.comments, created_at: p.created_at, updated_at: p.updated_at,
+              closed_at: p.merged_at || p.closed_at, target_completion_date: null,
+              age_days: p.age_days, idle_days: p.idle_days, draft: p.draft, merged,
+              head: p.head, base: p.base, linked: prev.linked || [],
+            };
+          });
+          snap.board.items = [...issueItems, ...prBoardItems];
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${openPrs.length} 条开放 PR + ${closedPrs.length} 条近期关闭（${nowLabel}）` };
+      } else if (tabKey === 'ci') {
+        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=50`);
+        const runs = (res.workflow_runs || []).map((r) => ({
+          id: r.id, name: r.name, title: r.display_title || r.name, event: r.event,
+          status: r.status, conclusion: r.conclusion,
+          branch: r.head_branch, sha: (r.head_sha || '').slice(0, 12), created_at: r.created_at,
+          started_at: r.run_started_at || r.created_at, updated_at: r.updated_at,
+          url: r.html_url, actor: r.actor?.login || null,
+          duration_s: r.run_started_at && r.updated_at ? Math.max(0, Math.round((Date.parse(r.updated_at) - Date.parse(r.run_started_at)) / 1000)) : null,
+          _live: true,
+        }));
+        const ciSec = lineSection(snap, 'ci');
+        if (ciSec?.data) {
+          const d = ciSec.data;
+          const byId = new Map(runs.map((r) => [r.id, r]));
+          const prevRuns = (d.recent_runs || []).filter((r) => !byId.has(r.id));
+          d.recent_runs = [...runs, ...prevRuns];
+          if (Array.isArray(d.workflows)) {
+            for (const wf of d.workflows) {
+              const latestWfRun = runs.find((r) => r.name === wf.name);
+              if (latestWfRun) wf.last_run = latestWfRun;
+            }
+          }
+          const defBranch = d.default_branch || 'main';
+          const latestMainRun = runs.find((r) => r.branch === defBranch && (r.event === 'push' || r.event === 'workflow_dispatch'));
+          if (latestMainRun && d.latest_main && latestMainRun.id !== d.latest_main.run?.id) {
+            d.latest_main = { run: latestMainRun, jobs: d.latest_main.jobs || [] };
+          }
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${runs.length} 条最新 CI 运行记录（${nowLabel}）` };
+      } else {
+        const freshSnap = await fetchJson(`./data/snapshot.json?ts=${Date.now()}`);
+        if (freshSnap) STATE.snap = freshSnap;
+        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=30`).catch(() => null);
+        const ghRuns = Array.isArray(res?.workflow_runs) ? res.workflow_runs : [];
+        if (tabKey === 'tests' && ghRuns.length) {
+          const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
+          const byId = new Map(ghRuns.map((r) => [String(r.id), r]));
+          if (ciDaily && Array.isArray(ciDaily.days)) {
+            for (const dayRuns of ciDaily.days) {
+              for (const r of dayRuns || []) {
+                const live = byId.get(String(r.id));
+                if (!live) continue;
+                r.status = live.status;
+                r.conclusion = live.conclusion;
+                r.outcome = live.conclusion || (live.status === 'completed' ? 'completed' : 'running');
+                if (live.run_started_at && live.updated_at && live.status === 'completed') {
+                  r.duration_s = Math.max(0, Math.round((Date.parse(live.updated_at) - Date.parse(live.run_started_at)) / 1000));
+                }
+              }
+            }
+          }
+          const activeId = STATE.nightlyView?.runId
+            || String((ghRuns.find((r) => /nightly/i.test(r.name || '') && r.head_branch === (STATE.line || 'main')) || {}).id || '');
+          if (activeId) {
+            const jobsRes = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs/${activeId}/jobs?per_page=100`).catch(() => null);
+            if (Array.isArray(jobsRes?.jobs) && jobsRes.jobs.length) {
+              const mappedJobs = jobsRes.jobs.map((j) => ({
+                id: j.id,
+                name: j.name,
+                status: j.status,
+                conclusion: j.conclusion,
+                url: j.html_url,
+                duration_s: j.started_at && j.completed_at ? Math.max(0, Math.round((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000)) : null,
+                steps: (j.steps || []).map((st) => ({ name: st.name, status: st.status, conclusion: st.conclusion })),
+              }));
+              const liveAttempt = byId.get(String(activeId))?.run_attempt || 1;
+              STATE.nightlyRunJobs[`${activeId}-${liveAttempt}`] = mappedJobs;
+              STATE.nightlyRunJobs[`${activeId}-1`] = mappedJobs;
+            }
+          }
+        }
+        const pattern = tabKey === 'perf' ? /perf|nightly|release/i : /e2e|nightly|release/i;
+        const latestRun = ghRuns.find((r) => pattern.test(r.name || ''));
+        const extra = latestRun
+          ? `；GitHub 最新相关运行「${latestRun.name}」#${latestRun.run_number}（${latestRun.conclusion || latestRun.status}，${ago(latestRun.updated_at)}）`
+          : '';
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已重新拉取最新快照并同步 GitHub 运行状态（${nowLabel}）${extra}` };
+      }
+      if (tabKey === 'issues' || tabKey === 'prs' || tabKey === 'ci') {
+        STATE.snap.generated_at = new Date().toISOString();
+      }
+      if (window.GSBLocalBoard && STATE.snap) {
+        window.GSBLocalBoard.setSnapshot(STATE.snap);
+      }
+      renderAll();
+    } catch (err) {
+      LIVE_REFRESH[tabKey] = { loading: false, tone: 'err', message: `实时刷新失败：${err.message}` };
+      renderTabs();
+    }
+  }
+
   function renderTabs() {
     const snap = STATE.snap;
     const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
@@ -4381,16 +4796,16 @@
     const safe = (id, fn) => { try { render(id, fn); } catch (err) { console.error(err); render(id, () => `<div class="banner error"><span class="icon">⛔</span><div><div class="title">该标签页渲染出错</div><div class="mono">${esc(err && err.stack ? err.stack.split('\n').slice(0, 2).join(' | ') : String(err))}</div><div class="hint">其他标签页不受影响；请把这行反馈给维护者。</div></div></div>`); } };
     const keep = lanePositions();
     safe('overview', () => renderOverview(snap));
-    safe('issues', () => renderIssues(snap.sections.issues));
-    safe('prs', () => renderPRs(snap.sections.prs));
+    safe('issues', () => liveRefreshBar('issues') + renderIssues(snap.sections.issues));
+    safe('prs', () => liveRefreshBar('prs') + renderPRs(snap.sections.prs));
     const line = currentLine(snap);
     if (STATE.line !== line.key) {
       STATE.line = line.key;
       try { localStorage.setItem(LINE_KEY, STATE.line); } catch (e) { /* private mode */ }
     }
-    safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
-    safe('tests', () => lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
-    safe('perf', () => lineBar(snap) + renderPerf(lineSection(snap, 'tests'), line));
+    safe('ci', () => liveRefreshBar('ci') + lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
+    safe('tests', () => liveRefreshBar('tests') + lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
+    safe('perf', () => liveRefreshBar('perf') + lineBar(snap) + renderPerf(lineSection(snap, 'tests'), line));
     safe('coverage', () => lineBar(snap) + renderCoverage(lineSection(snap, 'tests'), line));
     pinLanes(keep);
     try { if (window.GSBBoard) window.GSBBoard.onSnapshot(snap); } catch (err) { console.error(err); }
@@ -4561,11 +4976,17 @@
       rerenderPerf();
       return;
     }
-    const ngw = ev.target.closest('[data-ngw-range], [data-ngw-day], [data-ngw-tile], [data-ngw-metric]');
+    const liveBtn = ev.target.closest('[data-live-refresh]');
+    if (liveBtn) {
+      runLiveRefresh(liveBtn.dataset.liveRefresh);
+      return;
+    }
+    const ngw = ev.target.closest('[data-ngw-range], [data-ngw-day], [data-ngw-run], [data-ngw-tile], [data-ngw-metric]');
     if (ngw) {
       const d = ngw.dataset;
       if (d.ngwRange != null) STATE.nightlyView.range = Number(d.ngwRange) === 7 ? 7 : 14;
-      else if (d.ngwDay != null) STATE.nightlyView.day = d.ngwDay;
+      else if (d.ngwDay != null) { STATE.nightlyView.day = d.ngwDay; STATE.nightlyView.runId = ''; }
+      else if (d.ngwRun != null) STATE.nightlyView.runId = d.ngwRun;
       else if (d.ngwTile != null) STATE.nightlyView.tileId = d.ngwTile;
       else if (d.ngwMetric != null) STATE.nightlyView.metric = d.ngwMetric;
       rerenderNightlyWall();
