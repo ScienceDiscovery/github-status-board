@@ -3543,7 +3543,7 @@
       ['envs-template', 'size', 530, [348.2,348.5,349,349.4,349.6,349.8,350,350.1,350.2,350.3,350.4,350.4,350.5,350.4], Array(14).fill('ok')],
       ['python', 'size', 95, [61.8,61.8,61.9,61.9,62,62,62,62,62,62.1,62.1,62,62,62], Array(14).fill('ok')],
       ['micromamba', 'size', 25, [13.7,13.7,13.8,13.8,13.8,13.8,13.8,13.8,13.8,13.8,13.8,13.8,13.8,13.8], Array(14).fill('ok')],
-      ['install-dit', 'install', 180, [44.2,43.8,45.0,44.1,44.6,43.5,46.2,44.8,43.9,45.1,43.6,44.0,43.1,42.8], Array(14).fill('ok')],
+      ['install-dit', 'install', 180000, [44200,43800,45000,44100,44600,43500,46200,44800,43900,45100,43600,44000,43100,42800], Array(14).fill('ok')],
       ['sidecar-boot', 'first', 3750, [3120,3080,3210,3150,3180,3190,3240,3310,3420,3510,3620,4180,4510,4820], ['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','regression','regression','regression'], '连续超过基线×1.4（3750ms），构成 REG 连击'],
       ['electron-ready', 'first', 1500, [890,910,880,905,898,895,920,900,885,910,900,880,910,890], Array(14).fill('ok')],
       ['venv-probe', 'first', 1200, [650,640,660,655,648,645,670,660,650,680,660,655,650,640], Array(14).fill('ok')],
@@ -3565,7 +3565,7 @@
     ];
     const winDefs = [
       ['installer', 'size', 860, [612,612,614,614,615,615,616,616,618,618,619,619,620,620], Array(14).fill('ok')],
-      ['install-nsis', 'install', 180, [58,59,61,60,59,62,60,59,61,60,62,61,60,59.4], Array(14).fill('ok')],
+      ['install-nsis', 'install', 180000, [58000,59000,61000,60000,59000,62000,60000,59000,61000,60000,62000,61000,60000,59400], Array(14).fill('ok')],
       ['sidecar-boot', 'first', 4200, [3200,3250,3180,3290,3310,3220,3260,3300,3280,3340,3310,3290,3350,3320], Array(14).fill('ok')],
       ['warmup-done', 'warm', 5000, [1320,1310,1340,1305,1330,1325,1315,1340,1335,1320,1310,1325,1330,1318], Array(14).fill('ok')],
       ['agent-build', 'chat', 2200, [1820,1850,1890,1860,1910,1940,1920,1960,1990,2010,2050,2080,2150,2480], ['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','regression'], '首次超过预算（单次 REG 预警，尚未两连击）'],
@@ -3578,7 +3578,7 @@
       ['envs-template', 'size', 530, [342,342.4,342.8,343,343.2,343.5,343.8,344,344.2,344.5,344.6,344.8,345,344.9], Array(14).fill('ok')],
       ['python', 'size', 95, [60.2,60.2,60.3,60.3,60.4,60.4,60.4,60.5,60.5,60.5,60.6,60.6,60.6,60.6], Array(14).fill('ok')],
       ['micromamba', 'size', 25, [13.2,13.2,13.2,13.3,13.3,13.3,13.3,13.3,13.3,13.3,13.3,13.3,13.3,13.3], Array(14).fill('ok')],
-      ['install-deb', 'install', 180, [36.5,37.0,36.8,37.2,36.9,37.4,36.6,37.1,36.8,37.3,36.9,37.0,36.7,36.4], Array(14).fill('ok')],
+      ['install-deb', 'install', 180000, [36500,37000,36800,37200,36900,37400,36600,37100,36800,37300,36900,37000,36700,36400], Array(14).fill('ok')],
       ['sidecar-boot', 'first', 3750, [2890,2910,2870,2940,2920,2950,2930,2960,2980,2970,2990,3010,3040,3020], Array(14).fill('ok')],
       ['electron-ready', 'first', 1500, [820,830,815,840,825,835,828,832,824,838,830,826,834,828], Array(14).fill('ok')],
       ['venv-probe', 'first', 1200, [590,595,585,600,592,598,588,596,594,602,590,595,592,588], Array(14).fill('ok')],
@@ -3614,7 +3614,7 @@
     return 'first';
   }
   function perfBadge(st, text) {
-    const lbl = text || (st === 'hang' ? 'HANG 超标' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' || st === 'regression' ? 'REG 预警' : st === 'skipped' || st === 'none' ? '未测量' : '通过');
+    const lbl = text || (st === 'hang' ? 'HANG 超标' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' || st === 'regression' ? 'REG 预警' : st === 'skipped' ? '跳过' : st === 'none' ? '未测量' : '通过');
     const tone = (st === 'hang' || st === 'reg2' || st === 'fail') ? 'bad' : (st === 'reg1' || st === 'regression' || st === 'warn') ? 'warn' : st === 'ok' ? 'good' : '';
     return badge(lbl, tone);
   }
@@ -3627,6 +3627,24 @@
   }
   function preferPerfDayRow(existing, candidate) {
     return globalThis.PerfRules?.preferPerfDayRow?.(existing, candidate) || candidate || existing;
+  }
+  function perfStoredToDisplay(v, unit) {
+    return globalThis.PerfRules?.perfStoredToDisplay?.(v, unit) ?? (v == null || !Number.isFinite(Number(v)) ? null : (unit === 's' ? Number(v) / 1000 : Number(v)));
+  }
+  function perfSkipLabel(row) {
+    return globalThis.PerfRules?.perfSkipLabel?.(row) || null;
+  }
+  function perfFmtBudget(budget, unit) {
+    const num = perfStoredToDisplay(budget, unit);
+    if (num == null) return null;
+    return `${Number(num.toFixed(1)).toString()} ${unit}`;
+  }
+  function perfDisplayPoints(points, unit) {
+    return points.map((p) => ({
+      ...p,
+      value: p.value == null ? null : perfStoredToDisplay(p.value, unit),
+      budget: p.budget == null ? null : perfStoredToDisplay(p.budget, unit),
+    }));
   }
   function perfTrendSvg(points, budget, unit, activeDay) {
     const measured = points.filter((p) => p.value != null && Number.isFinite(Number(p.value)));
@@ -3648,7 +3666,8 @@
     if (cur.length) segs.push(cur);
     const lines = segs.filter((s) => s.length > 1).map((s) => `<polyline class="stabs-line" points="${s.join(' ')}"></polyline>`).join('');
     const dots = points.map((p, i) => {
-      const label = `${p.day} · ${p.value != null ? `${p.value}${unit}` : '未测量'}${p.verdict ? ` · ${p.verdict}` : ''}${p.run_id ? ` · run #${p.run_id}` : ''}${p.note ? ` · ${p.note}` : ''}`;
+      const gapLbl = p.value != null ? `${p.value}${unit}` : (String(p.verdict || '').toLowerCase() === 'skipped' ? '跳过' : '未测量');
+      const label = `${p.day} · ${gapLbl}${p.verdict ? ` · ${p.verdict}` : ''}${p.run_id ? ` · run #${p.run_id}` : ''}${p.note ? ` · ${p.note}` : ''}`;
       if (p.value == null || !Number.isFinite(Number(p.value))) {
         return p.verdict === 'hang'
           ? `<text class="perf-gap-x" x="${xAt(i).toFixed(1)}" y="${(top + 16).toFixed(1)}" text-anchor="middle"${tip(label)}>✕<title>${esc(label)}</title></text>`
@@ -3798,12 +3817,19 @@
       const firstRow = comps.map((c) => rowAt(m.key, c, activeDay)).find((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))) || (comps.length ? rowAt(m.key, comps[0], activeDay) : null);
       const hangCnt = comps.filter((c) => compStatusAt(m.key, c, activeIdx) === 'hang').length;
       const regCnt = comps.filter((c) => ['reg1', 'reg2'].includes(compStatusAt(m.key, c, activeIdx))).length;
+      const dayRows = comps.map((c) => rowAt(m.key, c, activeDay));
+      const measuredCnt = dayRows.filter((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))).length;
+      const skippedCnt = dayRows.filter((r) => r && String(r.verdict || '').toLowerCase() === 'skipped').length;
       const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : '未测量';
       const tone = st === 'hang' || st === 'reg2' ? 'bad' : st === 'reg1' ? 'warn' : st === 'ok' ? 'good' : 'empty';
       const daySts = visibleDays.map((_, i) => metricStatusAt(m.key, i));
+      const budgetTxt = firstRow?.budget != null ? perfFmtBudget(firstRow.budget, m.unit) : null;
+      const subCount = m.key === 'chat'
+        ? `${n(measuredCnt)}/${n(comps.length)} 段实测`
+        : (skippedCnt ? `${n(measuredCnt)}/${n(comps.length)} 组件实测` : `${n(comps.length)} 组件`);
       return `<button type="button" class="e2eg-card ${tone}${on ? ' on' : ''}" data-perf-metric="${m.key}" aria-pressed="${on}">
         <div class="e2eg-card-top"><span class="e2eg-card-title"><span class="e2eg-dot ${tone}" aria-hidden="true"></span>${m.num} ${esc(m.name)}</span>${perfBadge(st)}</div>
-        <div class="e2eg-card-body"><div class="e2eg-card-num">${esc(mainVal)}</div><div class="e2eg-card-sub">${n(comps.length)} 组件${firstRow?.budget != null ? ` · 预算 ${esc(firstRow.budget)}${esc(m.unit)}` : ''}</div></div>
+        <div class="e2eg-card-body"><div class="e2eg-card-num">${esc(mainVal)}</div><div class="e2eg-card-sub">${esc(subCount)}${budgetTxt ? ` · 预算 ${esc(budgetTxt)}` : ''}</div></div>
         ${sparkHtml(daySts)}
       </button>`;
     }).join('');
@@ -3819,15 +3845,18 @@
     const listHtml = comps.length ? comps.map((c) => {
       const r = rowAt(activeMetric.key, c, activeDay);
       const st = compStatusAt(activeMetric.key, c, activeIdx);
+      const skipLbl = st === 'none' ? perfSkipLabel(r) : null;
+      const badgeHtml = skipLbl ? badge(skipLbl, '') : perfBadge(st);
       const isSel = c === activeComp;
       const rowCls = st === 'hang' || st === 'reg2' ? 'failed' : st === 'reg1' ? 'flaky' : '';
       const daySts = visibleDays.map((_, i) => compStatusAt(activeMetric.key, c, i));
+      const budgetTxt = r?.budget != null ? perfFmtBudget(r.budget, activeMetric.unit) : null;
       return `<button type="button" class="e2eg-row perf-row ${rowCls}${isSel ? ' on' : ''}" data-perf-comp="${esc(c)}" aria-pressed="${isSel}">
         <div class="e2eg-row-main">
-          <div class="e2eg-row-top">${perfBadge(st)}<code class="e2eg-row-title">${esc(c)}</code></div>
+          <div class="e2eg-row-top">${badgeHtml}<code class="e2eg-row-title">${esc(c)}</code></div>
           <div class="perf-row-spark">${sparkHtml(daySts)}</div>
         </div>
-        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${r?.budget != null ? `预算 ${esc(r.budget)}${esc(activeMetric.unit)}` : '详情 ›'}</span></div>
+        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${budgetTxt ? `预算 ${esc(budgetTxt)}` : '详情 ›'}</span></div>
       </button>`;
     }).join('') : empty('该指标暂无组件数据');
 
@@ -3842,26 +3871,52 @@
       const budgetVal = r?.budget ?? pts.findLast((p) => p.budget != null)?.budget ?? null;
       const noteText = r?.note || pts.findLast((p) => p.note)?.note || '';
       const ratioText = (r?.durationMs != null && Number(budgetVal) > 0) ? `${((Number(r.durationMs) / Number(budgetVal)) * 100).toFixed(1)}%` : '—';
+      const skipLbl = st === 'none' ? perfSkipLabel(r) : null;
+      const statusLbl = st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
+      const badgeHtml = skipLbl ? badge(skipLbl, '') : perfBadge(st);
+      const displayPts = perfDisplayPoints(pts, activeMetric.unit);
+      const displayBudget = perfStoredToDisplay(budgetVal, activeMetric.unit);
+      const budgetTxt = budgetVal != null ? perfFmtBudget(budgetVal, activeMetric.unit) : null;
       drawerHtml = `<div class="e2eg-drawer-head">
-          <div class="e2eg-drawer-tags"><span class="stabs-tag">${esc(view.machine)} · ${activeMetric.num} ${esc(activeMetric.name)}</span>${perfBadge(st)}</div>
+          <div class="e2eg-drawer-tags"><span class="stabs-tag">${esc(view.machine)} · ${activeMetric.num} ${esc(activeMetric.name)}</span>${badgeHtml}</div>
           <h4 class="e2eg-drawer-title"><code>${esc(activeComp)}</code></h4>
           <div class="e2eg-drawer-meta muted">${activeDay} · 同机位独立趋势链 · 预算虚线 + 未测量留空</div>
         </div>
         ${noteText && st !== 'ok' ? `<div class="ngw-diag ${st === 'hang' || st === 'reg2' ? 'bad' : 'warn'}"><strong>异常说明：</strong>${esc(noteText)}</div>` : ''}
         <div class="e2eg-kpis">
           <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(perfFmtRow(r, activeMetric.unit))}</strong></div>
-          <div class="e2eg-kpi"><span>预算上限</span><strong>${budgetVal != null ? `${esc(budgetVal)} ${esc(activeMetric.unit)}` : '—'}</strong></div>
+          <div class="e2eg-kpi"><span>预算上限</span><strong>${budgetTxt ? esc(budgetTxt) : '—'}</strong></div>
           <div class="e2eg-kpi"><span>预算占用率</span><strong>${esc(ratioText)}</strong></div>
-          <div class="e2eg-kpi"><span>判定状态</span><strong>${st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : '未测量'}</strong></div>
+          <div class="e2eg-kpi"><span>判定状态</span><strong>${esc(statusLbl)}</strong></div>
         </div>
         <div class="e2eg-drawer-trend">
           <div class="e2eg-drawer-trend-head"><span>同机位（${esc(view.machine)}）近 ${n(range)} 天折线趋势</span><span class="muted">点色 = 当次判定</span></div>
-          ${perfTrendSvg(pts, budgetVal, activeMetric.unit, activeDay)}
+          ${perfTrendSvg(displayPts, displayBudget, activeMetric.unit, activeDay)}
         </div>`;
     }
 
+    const presentMetrics = new Set();
+    for (const [mk, cmap] of compIndex) {
+      for (const dayMap of cmap.values()) {
+        if (dayMap.has(activeDay) || [...dayMap.values()].length) { presentMetrics.add(mk); break; }
+      }
+    }
+    const missingLaunch = ['first', 'warm', 'chat'].filter((k) => !presentMetrics.has(k));
+    const machineNotes = [];
+    if (usingDemo) {
+      machineNotes.push('当前为六指标契约示例预览（含 linux-x64 假数据），非 CI 实测；关闭示例预览后仅显示已采集机位。');
+    } else {
+      if (!machines.some((m) => /linux/i.test(m))) machineNotes.push('Linux 暂无桌面 perf-metrics 产物（CI 未上传），机位列表不含 linux。');
+      if (/win/i.test(view.machine) && missingLaunch.length) {
+        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无 sessions.json（workflow 未跑 smoke），不是看板漏收。`);
+      }
+    }
+    const machineNoteHtml = machineNotes.length
+      ? `<div class="banner info" style="margin:8px 0 0"><span class="icon">ℹ</span><div>${machineNotes.map((t) => `<div>${esc(t)}</div>`).join('')}</div></div>`
+      : '';
+
     return `${html}<div class="e2eg-board">
-      ${controlsBar}
+      ${controlsBar}${machineNoteHtml}
       <div class="perf-cards" role="tablist" aria-label="性能六指标">${cardsHtml}</div>
       <div class="card e2eg-panel">
         <div class="e2eg-split">
