@@ -778,10 +778,11 @@
     const DECISION = { APPROVED: ['已批准', 'good'], CHANGES_REQUESTED: ['需修改', 'bad'], REVIEW_REQUIRED: ['待评审', 'warn'], NONE: ['无评审', ''] };
     const MERGEABLE = { MERGEABLE: ['可合并', 'good'], CONFLICTING: ['有冲突', 'bad'], UNKNOWN: ['计算中', ''] };
     const ciCell = (p) => {
-      const checks = p.ci.checks || [];
+      const ci = p.ci || {};
+      const checks = ci.checks || [];
       const ok = checks.filter((c) => c.conclusion === 'success').length;
       const bad = checks.filter((c) => ['failure', 'timed_out', 'error', 'cancelled', 'startup_failure'].includes(c.conclusion)).length;
-      const state = p.ci.state ? conclusionBadge(p.ci.state) : badge('无检查', 'none');
+      const state = ci.state ? conclusionBadge(ci.state) : badge('无检查', 'none');
       const list = checks.length ? `<details><summary>${ok}/${checks.length} 通过${bad ? `，${bad} 失败` : ''}</summary><ul class="checks">${checks.map((c) => `<li>${conclusionBadge(c.conclusion)} ${c.url ? link(c.url, esc(c.name)) : esc(c.name)}</li>`).join('')}</ul></details>` : '';
       return `${state}${list}`;
     };
@@ -800,8 +801,8 @@
       { key: 'title', label: '标题', render: (p) => `${link(p.url, esc(p.title))}<div class="sub">${esc(p.author)} · <code>${esc(p.head)}</code> → <code>${esc(p.base)}</code>${p.labels.length ? ' · ' + labelChips(p.labels) : ''}</div>` },
       { key: 'age_days', label: '年龄', num: true, render: (p) => days(p.age_days) },
       { key: 'review_decision', label: '状态', render: (p) => [p.draft ? badge('草稿', 'none') : '', badge(...(DECISION[p.review_decision] || [p.review_decision, ''])), p.mergeable ? badge(...(MERGEABLE[p.mergeable] || [p.mergeable, ''])) : '', p.waiting_review ? badge(`等待评审 ${days(p.age_days)}`, 'warn') : ''].filter(Boolean).join(' ') },
-      { key: 'ci', label: 'CI', render: ciCell, sort: (p) => p.ci.state },
-      { key: 'requested_reviewers', label: '评审人', render: (p) => (p.requested_reviewers.length ? esc(p.requested_reviewers.join(', ')) : p.reviews.length ? esc([...new Set(p.reviews.map((r) => r.author))].join(', ')) : '<span class="muted">未指定</span>'), sort: (p) => p.requested_reviewers.length },
+      { key: 'ci', label: 'CI', render: ciCell, sort: (p) => p.ci?.state || '' },
+      { key: 'requested_reviewers', label: '评审人', render: (p) => { const reqs = p.requested_reviewers || [], revs = p.reviews || []; return reqs.length ? esc(reqs.join(', ')) : revs.length ? esc([...new Set(revs.map((r) => r.author))].join(', ')) : '<span class="muted">未指定</span>'; }, sort: (p) => (p.requested_reviewers || []).length },
       { key: 'updated_at', label: '更新', render: (p) => ago(p.updated_at) },
     ], rows, { emptyText: STATE.ageFilter.prs != null ? '没有符合筛选条件的开放 PR' : '当前没有开放 PR' })}</div>`;
     html += sectionHead('最近合并', '按合并时间');
@@ -4658,6 +4659,9 @@
             head: p.head?.ref || null, base: p.base?.ref || null,
             age_days: daysSinceIso(p.created_at), idle_days: daysSinceIso(p.updated_at),
             linked_issues: prev.linked_issues || [],
+            requested_reviewers: (p.requested_reviewers || []).map((r) => r.login).filter(Boolean),
+            reviews: Array.isArray(prev.reviews) ? prev.reviews : [],
+            time_to_merge_h: p.merged_at && p.created_at ? Math.max(0, (Date.parse(p.merged_at) - Date.parse(p.created_at)) / 3600000) : (prev.time_to_merge_h ?? null),
             review_decision: prev.review_decision || 'NONE',
             mergeable: prev.mergeable || 'UNKNOWN',
             ci: prev.ci && typeof prev.ci === 'object' ? prev.ci : { state: null, checks: [] },
