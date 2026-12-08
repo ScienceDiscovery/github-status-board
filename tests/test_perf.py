@@ -278,3 +278,40 @@ class PerfBackfillQueueTests(unittest.TestCase):
         for run_id in (47796489501, 47785223281, 47810158837, 47807224499):
             self.assertIn(f"run:{run_id}-1", sync.state["pending"], run_id)
         self.assertNotIn("run:99-1", sync.state["pending"])
+
+
+    def test_pending_perf_processes_never_inspected_package_before_backlog(self):
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        from gsb.sync import stamp as st
+        row = {
+            "id": 47796489501, "attempt": 1, "name": "Package", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+            "branch": "backend/hyperbot", "sha": "e" * 40, "created_at": stamp(self.NOW - timedelta(hours=2)),
+            "updated_at": stamp(self.NOW - timedelta(hours=1)), "url": "https://example/47796489501",
+            "pull_requests": [], "tests": [], "jobs": [],
+            "jobs_status": "not_inspected", "reports_status": "not_inspected", "metrics_version": 6,
+        }
+        sync.history.put("runs", row)
+        sync.queue_perf_backfill()
+        seen = []
+
+        def details(_gh, _cfg, run, **_kw):
+            seen.append(run["id"])
+            run.update(reports_status="partial", jobs_status="available",
+                       jobs=[{"name": "Gate / macOS desktop installer (arm64)", "status": "completed",
+                              "conclusion": "success", "url": "", "failed_steps": []}],
+                       tests=[{"artifact_id": 7, "name": f"perf-metrics-macos-arm64-{SHA}", "counts": None,
+                               "status": "available",
+                               "perf": {"machine": "macos-15-arm64", "rows": [
+                                   {"component": "installer", "metric": "size", "durationMs": 1}]}}])
+            return run
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending_perf(count=4)
+        self.assertEqual(seen, [47796489501])
+        stored = sync.history.get("runs", "47796489501-1")
+        self.assertTrue(any(t.get("perf") for t in stored.get("tests") or []))
+        self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)

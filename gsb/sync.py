@@ -496,11 +496,21 @@ class Sync:
                 job["tries"] += 1
                 job.update(error=err.kind, due=stamp(self.now + timedelta(seconds=min(86400, 60 * 2 ** min(job["tries"], 10)))))
 
+    def pending_perf(self, count=PERF_PENDING_SLOTS):
+        """Spend budget on desktop perf ingest before the rest of the cycle burns it."""
+        keys = {key for key in self.state["pending"] if self.needs_perf_ingest(key)}
+        if keys:
+            self.pending(count=count, priority=keys, only_priority=True)
+
     def collect(self, changed_runs=()):
         self.changed_jobs = []
         self.meta = self.gh.get(self.base)
         if self.meta.get("private") or self.meta.get("visibility", "public") != "public":
             raise ValueError("public dashboard requires a public source")
+        # Perf artifact ingest first: later incremental/reconcile work often exhausts
+        # the request budget before details can reach the requeued Package/CI runs.
+        self.guarded("perf_backfill", lambda: self.queue_perf_backfill())
+        self.guarded("perf_details", lambda: self.pending_perf())
         self.guarded("reruns", lambda: self.refresh_changed_runs(changed_runs))
         self.guarded("rerun_details", lambda: self.pending(count=20, priority={"run:" + key for _, key in self.changed_jobs}, only_priority=True))
         # Fair lane budgets prevent a large initial backfill starving live data.
