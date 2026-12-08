@@ -121,3 +121,117 @@ class PerfIngestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PerfBackfillQueueTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        import tempfile
+        from gsb.sync import Sync, stamp, PERF_INGEST_VERSION
+        from datetime import datetime, timezone, timedelta
+        self.ROOT = Path(__file__).resolve().parents[1]
+        (self.ROOT / ".tmp").mkdir(exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=self.ROOT / ".tmp")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.NOW = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+        self.REPO = "example/source"
+        self.PERF_INGEST_VERSION = PERF_INGEST_VERSION
+
+    def _sync(self):
+        from gsb.sync import Sync
+        repo = self.REPO
+
+        class GH:
+            token = "t"
+
+            def get(self, path, params=None):
+                return {"created_at": "2026-01-01T00:00:00Z", "html_url": f"https://github.com/{repo}",
+                        "default_branch": "main", "private": False, "visibility": "public"}
+
+        gh = GH()
+        sync = Sync(gh, self.root, self.REPO, now=self.NOW)
+        sync.meta = gh.get("/repos/" + self.REPO)
+        return sync
+
+    def _desktop_row(self, run_id, *, with_perf=False, ingest=None, conclusion="success"):
+        from gsb.sync import stamp
+        from datetime import timedelta
+        row = {
+            "id": run_id, "attempt": 1, "name": "CI", "workflow_id": 1, "channel": "gate",
+            "event": "workflow_dispatch", "status": "completed", "conclusion": "failure",
+            "branch": "backend/hyperbot", "sha": "a" * 40, "created_at": stamp(self.NOW - timedelta(hours=1)),
+            "started_at": stamp(self.NOW - timedelta(hours=1)), "updated_at": stamp(self.NOW - timedelta(minutes=30)),
+            "url": f"https://github.com/{self.REPO}/actions/runs/{run_id}", "pull_requests": [],
+            "tests": [], "jobs": [
+                {"name": "Windows desktop installer", "status": "completed", "conclusion": conclusion,
+                 "url": "", "failed_steps": []},
+                {"name": "macOS desktop installer (arm64)", "status": "completed", "conclusion": conclusion,
+                 "url": "", "failed_steps": []},
+            ], "jobs_status": "available", "reports_status": "partial", "metrics_version": 6,
+        }
+        if with_perf:
+            row["tests"] = [{"artifact_id": 1, "name": f"perf-metrics-macos-arm64-{SHA}", "counts": None,
+                             "perf": {"machine": "macos-15-arm64", "rows": [
+                                 {"component": "installer", "metric": "size", "durationMs": 1}]}}]
+        if ingest is not None:
+            row["perf_ingest_version"] = ingest
+        return row
+
+    def test_queue_perf_backfill_requeues_desktop_runs_missing_perf(self):
+        from gsb.history import History
+        sync = self._sync()
+        history = sync.history
+        history.put("runs", self._desktop_row(47830493025))
+        history.put("runs", self._desktop_row(100, with_perf=True))
+        history.put("runs", self._desktop_row(200, ingest=self.PERF_INGEST_VERSION))
+        history.put("runs", self._desktop_row(300, conclusion="skipped"))
+        skipped = self._desktop_row(400)
+        skipped["jobs"] = [{"name": "UT", "status": "completed", "conclusion": "success", "url": "", "failed_steps": []}]
+        history.put("runs", skipped)
+        sync.queue_perf_backfill(limit=10)
+        self.assertIn("run:47830493025-1", sync.state["pending"])
+        self.assertEqual(sync.state["pending"]["run:47830493025-1"]["after"], 0)
+        self.assertNotIn("run:100-1", sync.state["pending"])
+        self.assertNotIn("run:200-1", sync.state["pending"])
+        self.assertNotIn("run:300-1", sync.state["pending"])
+        self.assertNotIn("run:400-1", sync.state["pending"])
+
+    def test_pending_prioritizes_perf_ingest_over_older_backlog(self):
+        from gsb.sync import stamp
+        from datetime import timedelta
+        from unittest.mock import patch
+        sync = self._sync()
+        target = self._desktop_row(47830493025)
+        sync.history.put("runs", target)
+        # Flood the queue with older gate runs that do not need perf.
+        for i in range(1, 40):
+            other = {
+                "id": i, "attempt": 1, "name": "CI", "workflow_id": 1, "channel": "gate",
+                "event": "push", "status": "completed", "conclusion": "success",
+                "branch": "main", "sha": "b" * 40, "created_at": stamp(self.NOW - timedelta(days=10)),
+                "updated_at": stamp(self.NOW - timedelta(days=9)), "url": f"https://example/{i}",
+                "pull_requests": [], "tests": [], "jobs": [], "jobs_status": "available",
+                "reports_status": "available", "metrics_version": 6,
+            }
+            sync.history.put("runs", other)
+            sync.state["pending"][f"run:{i}-1"] = {"due": stamp(self.NOW - timedelta(days=5)), "tries": 1, "after": 0}
+        sync.queue_perf_backfill()
+        seen = []
+
+        def details(_gh, _cfg, row, **_kw):
+            seen.append(row["id"])
+            row.update(reports_status="partial", jobs_status="available")
+            if row["id"] == 47830493025:
+                row["tests"] = [{"artifact_id": 9, "name": f"perf-metrics-windows-x64-{SHA}", "counts": None,
+                                 "status": "available",
+                                 "perf": {"machine": "windows-latest-x64", "rows": [
+                                     {"component": "installer", "metric": "size", "durationMs": 2}]}}]
+            return row
+
+        with patch("gsb.sync.run_details", side_effect=details):
+            sync.pending(count=8)
+        self.assertIn(47830493025, seen[:4])
+        stored = sync.history.get("runs", "47830493025-1")
+        self.assertEqual(stored.get("perf_ingest_version"), self.PERF_INGEST_VERSION)
+        self.assertTrue(any(t.get("perf") for t in stored.get("tests") or []))
