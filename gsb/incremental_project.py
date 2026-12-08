@@ -223,7 +223,9 @@ def build_snapshot(sync):
             prefix = "issues:" + field + ":"
             counts[f"{label}_{days}d"] = sum(v for k, v in history.aggregate.items() if k.startswith(prefix) and k[len(prefix):] >= lo)
     labels = {label["name"]: label for issue in open_issues for label in issue.get("labels", [])}
-    issues = summarize_issues(open_issues, closed_issues, list(labels.values()), counts, cfg)
+    stored_catalog = supplements.get("label_catalog")
+    catalog = stored_catalog if isinstance(stored_catalog, list) and stored_catalog else list(labels.values())
+    issues = summarize_issues(open_issues, closed_issues, catalog, counts, cfg)
     prs = summarize_prs(open_prs, closed_prs, cfg, midnight)
     # The ordinary tabs/board show current work; archived objects are retrieved
     # by shard in History. Never prune canonical records when creating previews.
@@ -233,7 +235,7 @@ def build_snapshot(sync):
     for kind, data in (("issues", issues), ("prs", prs)):
         data["trend"] = daily_trend(history.aggregate, kind, stamp(sync.now)[:10],
                                     complete=progress["backfill"].get(kind, {}).get("complete", False))
-    issues["items"] = issues["items"][:200]
+    issues["items"] = issues["items"][:500]
     issues["closed_recent"] = issues["closed_recent"][:100]
     prs["items"] = prs["items"][:200]
 
