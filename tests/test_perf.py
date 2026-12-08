@@ -1,0 +1,123 @@
+import io
+import json
+import unittest
+import zipfile
+from copy import deepcopy
+
+from gsb.config import Config
+from gsb.perf import is_perf_artifact, parse_perf_blob, project_perf
+from gsb.project import run_details, slim_run
+
+SHA = "4424b8da3fb33702ce0cd1a5df4b1ea1df728c40"
+
+
+def archive(files):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, value in files.items():
+            z.writestr(name, value)
+    return buf.getvalue()
+
+
+def perf_zip(machine):
+    return archive({
+        "size.json": json.dumps({"machine": machine, "rows": [
+            {"component": "installer", "durationMs": 529.8, "budget": 830, "verdict": "ok", "sessionKind": "size"}]}),
+        "install.json": json.dumps({"machine": machine, "rows": [
+            {"component": "install-dit", "durationMs": 42000, "budget": 180000, "verdict": "ok", "sessionKind": "install"}]}),
+        "sessions.json": json.dumps({"machine": machine, "sessions": [{"kind": "first", "rows": [
+            {"component": "shell-boot", "durationMs": 7216, "budget": 30000, "verdict": "ok"}]}]}),
+        "uninstall.json": json.dumps({"machine": machine, "rows": [
+            {"component": "processes", "durationMs": None, "verdict": "ok", "sessionKind": "uninstall"}]}),
+        "trend.json": json.dumps({"history": []}),
+    })
+
+
+class GH:
+    def __init__(self, artifacts, blobs):
+        self.artifacts, self.blobs, self.downloads = artifacts, blobs, []
+
+    def paginate(self, path, *args, **kw):
+        return [] if path.endswith("/jobs") else self.artifacts
+
+    def download_artifact(self, repo, ident, **kw):
+        self.downloads.append(ident)
+        return self.blobs[ident]
+
+
+def run():
+    return slim_run({"id": 47830493025, "name": "CI", "event": "workflow_dispatch", "head_branch": "backend/hyperbot",
+                     "head_sha": SHA, "html_url": "https://github.com/openJiuwen-ai/sciencediscovery/actions/runs/47830493025",
+                     "created_at": "2026-12-07T13:25:59Z", "status": "completed", "conclusion": "failure"}, {})
+
+
+class PerfIngestTests(unittest.TestCase):
+    def test_perf_artifact_name_prefix(self):
+        self.assertTrue(is_perf_artifact("perf-metrics"))
+        self.assertTrue(is_perf_artifact(f"perf-metrics-macos-arm64-{SHA}"))
+        self.assertTrue(is_perf_artifact(f"perf-metrics-windows-x64-{SHA}"))
+        self.assertFalse(is_perf_artifact(f"perf-smoke-shell-log-{SHA}"))
+        self.assertFalse(is_perf_artifact("e2e-results"))
+
+    def test_platform_suffixed_perf_artifacts_populate_perf(self):
+        mac, win = f"perf-metrics-macos-arm64-{SHA}", f"perf-metrics-windows-x64-{SHA}"
+        gh = GH([
+            {"id": 1, "name": mac},
+            {"id": 2, "name": win},
+            {"id": 3, "name": "perf-metrics"},
+            {"id": 4, "name": f"perf-smoke-shell-log-{SHA}"},
+            {"id": 5, "name": "node-coverage-summary-nightly-abc"},
+        ], {1: perf_zip("macos-15-arm64"), 2: perf_zip("windows-latest-x64"), 3: perf_zip("linux"),
+            4: archive({"smoke-shell.log": "x"}), 5: archive({"summary.json": "{}"})})
+        r = run()
+        run_details(gh, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
+        by_name = {t["name"]: t for t in r["tests"]}
+        self.assertEqual(set(by_name), {mac, win, "perf-metrics"})
+        self.assertNotIn(4, gh.downloads)
+        self.assertEqual(by_name[mac]["perf"]["machine"], "macos-15-arm64")
+        self.assertEqual({row["metric"] for row in by_name[mac]["perf"]["rows"]}, {"size", "install", "first", "uninstall"})
+        self.assertIsNone(by_name[mac]["counts"])
+        perf = project_perf([r])
+        self.assertEqual(sorted(x["machine"] for x in perf["runs"]), ["linux", "macos-15-arm64", "windows-latest-x64"])
+        self.assertEqual({x["artifact"] for x in perf["runs"]}, {mac, win, "perf-metrics"})
+
+    def test_perf_survives_expired_and_deleted_artifacts(self):
+        mac = f"perf-metrics-macos-arm64-{SHA}"
+        gh = GH([{"id": 1, "name": mac}], {1: perf_zip("macos-15-arm64")})
+        r = run()
+        run_details(gh, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
+        cached = deepcopy(r)
+        expired = GH([{"id": 1, "name": mac, "expired": True}], {})
+        r2 = run()
+        run_details(expired, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=cached, parser_version=6)
+        self.assertEqual(expired.downloads, [])
+        self.assertTrue(project_perf([r2]))
+        deleted = GH([], {})
+        r3 = run()
+        run_details(deleted, Config(repo="openJiuwen-ai/sciencediscovery"), r3, cache=cached, parser_version=6)
+        self.assertTrue(project_perf([r3]))
+
+    def test_cached_perf_is_not_downloaded_again(self):
+        mac = f"perf-metrics-macos-arm64-{SHA}"
+        gh = GH([{"id": 1, "name": mac}], {1: perf_zip("macos-15-arm64")})
+        r = run()
+        run_details(gh, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
+        again = GH([{"id": 1, "name": mac}], {1: perf_zip("macos-15-arm64")})
+        r2 = run()
+        run_details(again, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=deepcopy(r), parser_version=6)
+        self.assertEqual(again.downloads, [])
+        self.assertTrue(project_perf([r2]))
+
+    def test_real_ci_perf_zip_bytes(self):
+        import os
+        path = "/tmp/perfchk/16069190788.zip"
+        if not os.path.exists(path):
+            self.skipTest("real artifact not downloaded")
+        with open(path, "rb") as fh:
+            parsed = parse_perf_blob(fh.read())
+        self.assertEqual(parsed["machine"], "macos-15-arm64")
+        self.assertTrue(parsed["rows"])
+
+
+if __name__ == "__main__":
+    unittest.main()
