@@ -12,6 +12,7 @@ from .history import read_json, encode
 from .lines import canonical_branch, configured_lines, line_of, target_of
 from .work_trend import daily_trend
 from .public_sections import public_ops, public_tests, score_history, daily_score_runs, latest_score_report, envelope
+from .snapshot_slim import slim_for_pages
 from .sync import stamp, date
 from .reports import summary_table_history, summary_tables
 from .perf import project_perf
@@ -202,7 +203,7 @@ def build_snapshot(sync):
     # Reprojecting stored run categories must not invalidate test-artifact caches.
     if (not history.changed and not sync.tagged.changed and not cache_upgrade and not lanes_upgrade and not trend_upgrade and not summary_history_upgrade and old.get("sync") == progress
             and old.get("generated_at", "")[:10] == stamp(midnight)[:10]):
-        return old
+        return slim_for_pages(old)
     cfg = sync.cfg
     cfg.stale_days = int(sync.settings.get("stale_days", 30))
     cfg.review_sla_days = int(sync.settings.get("review_sla_days", 3))
@@ -396,7 +397,7 @@ def build_snapshot(sync):
     doc["board"] = BoardStore(cfg, persist=False).payload(doc)
     doc["details"] = {f"{kind}:{r['number']}": {"body": r.get("body", ""), "cross_references": []}
                       for kind, rows in (("issue", issues["items"] + issues["closed_recent"]), ("pr", prs["items"] + prs["recent_merged"] + prs["recent_closed_unmerged"])) for r in rows}
-    return doc
+    return slim_for_pages(doc)
 
 
 def history_key(row):

@@ -233,8 +233,9 @@
       const days = lane.days.map((runs, i) => {
         const day = L.days[i];
         if (uncollected(day)) return `<div class="ci-lane-day uncollected" role="cell"${tip(`${laneDay(day)} 未采集`)}></div>`;
-        const more = runs.length > LANE_STACK ? `<span class="ci-day-more">${runs.length}</span>` : '';
-        const note = runs.length ? tip(`${laneDay(day)} · ${lane.label} ${runs.length} 次\n${outcomes(runs)}`) : '';
+        const total = Array.isArray(lane.day_totals) && lane.day_totals[i] != null ? lane.day_totals[i] : runs.length;
+        const more = total > LANE_STACK ? `<span class="ci-day-more">${total}</span>` : '';
+        const note = total ? tip(`${laneDay(day)} · ${lane.label} ${total} 次${total > runs.length ? `（展示 ${runs.length}）` : ''}\n${outcomes(runs)}`) : '';
         return `<div class="ci-lane-day${more ? ' dense' : ''}" role="cell"${note}><div class="ci-day-stack">${runs.map((r) => laneRun(lane.key, day, r, zone)).join('')}</div>${more}</div>`;
       }).join('');
       return `<div class="ci-lane-row" role="row" data-lane="${esc(lane.key)}">${head}${days}</div>`;

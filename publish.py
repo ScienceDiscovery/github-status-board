@@ -14,6 +14,7 @@ import sys
 from gsb import gitcode_sync, run_changes
 from gsb.github import GitHub, GitHubError, discover_token
 from gsb.project import REPO_RE, build_project
+from gsb.snapshot_slim import slim_for_pages, snapshot_bytes
 
 ROOT = Path(__file__).resolve().parent
 STATIC_FILES = ("index.html", "app.js", "perf-rules.js", "style.css", "board.js", "board-local.js", "gitcode-sync.js",
@@ -38,7 +39,9 @@ def export_site(output, snapshot):
     (output / "data").mkdir(exist_ok=True)
     target = output / "data/snapshot.json"
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    # Defense in depth: never write an unslimmed snapshot to site/.
+    payload = slim_for_pages(snapshot if isinstance(snapshot, dict) else {})
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     tmp.replace(target)
     (output / ".nojekyll").write_text("")
 
@@ -161,8 +164,10 @@ def main():
             snapshot = build_project(gh, args.repo, settings)
         if deployment:
             snapshot["deployment"] = deployment
+        snapshot = slim_for_pages(snapshot)
         export_site(args.output, snapshot)
-        result = {"ok": True, "repo": args.repo, "generated_at": snapshot["generated_at"]}
+        result = {"ok": True, "repo": args.repo, "generated_at": snapshot["generated_at"],
+                  "snapshot_bytes": snapshot_bytes(snapshot)}
         sync_doc = gitcode_sync.load(os.environ.get("GSB_GITCODE_SYNC_FILE"), ROOT / "site" / SYNC_DATA, snapshot["generated_at"])
         if sync_doc is not None:
             (Path(args.output) / SYNC_DATA).write_text(gitcode_sync.encode(sync_doc), encoding="utf-8")
