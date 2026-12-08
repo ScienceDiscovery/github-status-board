@@ -17,6 +17,12 @@ from .tagged import TaggedStore
 # 2: tagged catalogs and harness summaries are read from results artifacts.
 # 3: Real E2E metrics are reduced to public score summaries.
 PARSER_VERSION = 6
+# Separate from PARSER_VERSION: bumping the report parser would re-download huge
+# e2e-results ZIPs. Perf ingest only needs another look at desktop runs that
+# never attached perf-metrics-* (those artifact IDs were never in inspected).
+PERF_INGEST_VERSION = 1
+PERF_BACKFILL_LIMIT = 40
+PERF_PENDING_SLOTS = 4
 
 
 def stamp(value):
@@ -211,7 +217,7 @@ class Sync:
         # A list response is metadata, never evidence that previously parsed
         # metrics disappeared. Keep them across expiration and transient errors.
         if old:
-            for field in ("tests", "jobs", "coverage", "coverage_summaries", "reports_status", "metrics_version", "inspected_at", "inspected"):
+            for field in ("tests", "jobs", "coverage", "coverage_summaries", "reports_status", "metrics_version", "perf_ingest_version", "inspected_at", "inspected"):
                 if field in old:
                     row[field] = old[field]
         self.history.put("runs", row)
@@ -310,6 +316,51 @@ class Sync:
         row = self.history.get("runs", key[4:])
         return bool(row) and row.get("channel") in ("daily", "release")
 
+    @staticmethod
+    def desktop_installer_ran(row):
+        """True when a desktop installer job actually executed (not skipped)."""
+        for job in row.get("jobs") or []:
+            name = str(job.get("name") or "").lower()
+            if "desktop installer" in name and job.get("conclusion") in ("success", "failure"):
+                return True
+        return False
+
+    @staticmethod
+    def has_perf_metrics(row):
+        return any(isinstance(t.get("perf"), dict) and t.get("perf", {}).get("rows") for t in row.get("tests") or [])
+
+    def needs_perf_ingest(self, key):
+        """Queued run still missing a post-#39 perf-metrics-* pass."""
+        if not key.startswith("run:"):
+            return False
+        row = self.history.get("runs", key[4:])
+        return bool(row) and self._needs_perf_ingest_row(row)
+
+    def _needs_perf_ingest_row(self, row):
+        if not row or row.get("status") != "completed":
+            return False
+        if (row.get("perf_ingest_version") or 0) >= PERF_INGEST_VERSION:
+            return False
+        if self.has_perf_metrics(row):
+            return False
+        return self.desktop_installer_ran(row)
+
+    def queue_perf_backfill(self, limit=PERF_BACKFILL_LIMIT):
+        """Re-queue completed desktop runs that never ingested perf-metrics-*."""
+        candidates = []
+        for key, _summary in self.history.rows("runs"):
+            row = self.history.get("runs", key)
+            if self._needs_perf_ingest_row(row):
+                candidates.append((int(str(key).split("-")[0]), key))
+        candidates.sort(reverse=True)
+        for _, key in candidates[:limit]:
+            job_key = "run:" + key
+            self.queue(job_key)
+            job = self.state["pending"][job_key]
+            job["due"] = stamp(self.now)
+            # Give the backfill at least one full inspection even if after>=2 before.
+            job["after"] = 0
+
     def pending(self, count=30, priority=(), only_priority=False):
         ready = [(key, value) for key, value in self.state["pending"].items() if value["due"] <= stamp(self.now) and (not only_priority or key in priority)]
         # A run's status changes only through this queue: the run lists are read by
@@ -328,6 +379,14 @@ class Sync:
         )[:min(6, remaining)]
         urgent = urgent + gates
         urgent_keys |= {key for key, _ in gates}
+        remaining = count - len(urgent)
+        # Desktop runs that still need perf-metrics-* ingest jump the ~7k backlog.
+        perf = [] if only_priority else sorted(
+            (item for item in ready if item[0] not in urgent_keys and self.needs_perf_ingest(item[0])),
+            key=lambda item: -int(item[0].split(":")[1].split("-")[0]),
+        )[:min(PERF_PENDING_SLOTS, remaining)]
+        urgent = urgent + perf
+        urgent_keys |= {key for key, _ in perf}
         remaining = count - len(urgent)
         rest = [item for item in ready if item[0] not in urgent_keys]
         latest = sorted(rest, key=lambda item: (not item[0].startswith("pr:"), -int(item[0].split(":")[1].split("-")[0])))[:(remaining + 1) // 2]
@@ -363,7 +422,8 @@ class Sync:
                                             [line["ref"] for line in configured_lines(self.settings, self.meta["default_branch"])])
                     # Budget interruption must not erase already parsed artifacts.
                     for report in previous.get("tests", []):
-                        if report.get("counts") is not None and not any(t["artifact_id"] == report["artifact_id"] for t in row.get("tests", [])):
+                        if ((report.get("counts") is not None or report.get("perf"))
+                                and not any(t["artifact_id"] == report["artifact_id"] for t in row.get("tests", []))):
                             row.setdefault("tests", []).append(report)
                     # Strip transient testcase details before any possible commit.
                     for report in row.get("tests", []):
@@ -371,6 +431,10 @@ class Sync:
                         report.pop("commands", None)
                     self.history.put("runs", row)
                 row["metrics_version"] = PARSER_VERSION
+                # Artifact list was read with the current perf ingest rules; do not
+                # keep requeueing this desktop run even when no perf-metrics existed.
+                if row.get("reports_status") != "unavailable":
+                    row["perf_ingest_version"] = PERF_INGEST_VERSION
                 # Inspection time is internal progress, not a reason to deploy.
                 self.history.put("runs", row)
                 if kind == "attempt":
@@ -424,6 +488,7 @@ class Sync:
                 self.guarded("reconcile:" + kind, lambda k=kind: self.objects(k, "reconcile", pages=1))
             self.guarded("reconcile:runs", lambda: self.runs("reconcile", pages=1))
             self.guarded("reconcile:releases", lambda: self.releases("reconcile", pages=1))
+        self.guarded("perf_backfill", lambda: self.queue_perf_backfill())
         self.guarded("details", lambda: self.pending(priority={"run:" + key for _, key in self.changed_jobs}))
         self.guarded("tagged", lambda: self.tagged.refresh_schema(self.gh.get_text_file, self.repo))
         self.state["last_poll"] = stamp(self.now)
