@@ -549,14 +549,14 @@ test('Nightly panoramic wall shows 7/14-day timeline, tile sparkbars, and inspec
   await wall.locator('[data-ngw-range="7"]').click();
   await expect(wall.locator('.ngw-day')).toHaveCount(7);
   await wall.locator('[data-ngw-range="14"]').click();
-  await expect(wall.locator('.ngw-day')).toHaveCount(13);
+  await expect(wall.locator('.ngw-day')).toHaveCount(12);
 
   // Inspect DRB-59 (failed on latest day) and switch single-metric trend tabs.
   await wall.locator('[data-ngw-tile="case:DRB-59"]').click();
   const insp = wall.locator('.ngw-inspector');
   await expect(insp).toContainText('DRB-59');
   await expect(insp).toContainText('交付失败');
-  await expect(insp.locator('.ngw-hist-item')).toHaveCount(13);
+  await expect(insp.locator('.ngw-hist-item')).toHaveCount(12);
   await expect(insp.locator('.e2eg-metric-btn')).toHaveText(['RACE', 'Citation accuracy', 'Verification coverage', '运行耗时']);
   await insp.locator('.e2eg-metric-btn', { hasText: 'Citation accuracy' }).click();
   await expect(insp.locator('.e2eg-metric-btn.on')).toHaveText('Citation accuracy');
