@@ -140,9 +140,31 @@
       save(true);return {board:payload()};
     }catch(e){state=previous;throw e;}
   }
+  function patchSnapshotItem(id, patch){
+    if(!snapshot)return;
+    const item=(snapshot.board?.items||[]).find(x=>x.id===id);
+    if(item){
+      if('target_completion_date' in patch)item.target_completion_date=patch.target_completion_date;
+      if('assignees' in patch)item.assignees=clone(patch.assignees);
+      if('labels' in patch)item.labels=clone(patch.labels);
+      if('priority' in patch)item.priority=patch.priority;
+      if('state' in patch)item.state=patch.state;
+      if('closed_at' in patch)item.closed_at=patch.closed_at;
+      if('updated_at' in patch && patch.updated_at)item.updated_at=patch.updated_at;
+    }
+    if(patch.clearLocalPriority && state?.items?.[id]){
+      delete state.items[id].priority;
+      delete state.items[id].priority_by;
+      save(false);
+    }
+    if('body' in patch && snapshot.details){
+      snapshot.details[id]={...(snapshot.details[id]||{}),body:patch.body};
+    }
+  }
   window.GSBLocalBoard={
     setSnapshot(doc){snapshot=doc;const next='gsb.board.state.v1:'+doc.repo.toLowerCase();if(key!==next){key=next;try{state=validate(JSON.parse(localStorage.getItem(key)||'null'));}catch(e){state=base();}}},
     request,
+    patchSnapshotItem,
     export(){return JSON.stringify(state,null,2);},
     import(raw){const next=validate(JSON.parse(raw));const previous=state;state=next;try{save(true);}catch(e){state=previous;throw e;}return payload();}
   };
