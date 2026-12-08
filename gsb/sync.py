@@ -407,9 +407,9 @@ class Sync:
         # notified ones, so a backlog of completed runs (or a budget that runs out
         # downloading their reports) cannot keep a finished workflow showing as running.
         running = [] if only_priority else sorted((item for item in ready if item[0] not in priority and self.in_flight(item[0])), key=lambda item: (item[1]["due"], item[0]))
-        # Newest run ids first so recent Package/CI perf-metrics-* are not starved by
-        # ancient pending keys that happen to share the priority set.
-        prioritized = sorted((item for item in ready if item[0] in priority), key=lambda item: self._run_id_desc(item[0]))
+        # Package before speculative CI dispatch; then newest run ids, so ancient
+        # pending keys that share the priority set cannot starve installer artifacts.
+        prioritized = sorted((item for item in ready if item[0] in priority), key=lambda item: self._perf_priority_key(item[0]))
         urgent = (prioritized + running)[:count]
         urgent_keys = {key for key, _ in urgent}
         remaining = count - len(urgent)
@@ -425,7 +425,7 @@ class Sync:
         # Desktop runs that still need perf-metrics-* ingest jump the ~7k backlog.
         perf = [] if only_priority else sorted(
             (item for item in ready if item[0] not in urgent_keys and self.needs_perf_ingest(item[0])),
-            key=lambda item: -int(item[0].split(":")[1].split("-")[0]),
+            key=lambda item: self._perf_priority_key(item[0]),
         )[:min(PERF_PENDING_SLOTS, remaining)]
         urgent = urgent + perf
         urgent_keys |= {key for key, _ in perf}
@@ -506,12 +506,36 @@ class Sync:
                 job["tries"] += 1
                 job.update(error=err.kind, due=stamp(self.now + timedelta(seconds=min(86400, 60 * 2 ** min(job["tries"], 10)))))
 
+    def _perf_priority_key(self, key):
+        """Package first, then newest run id — CI dispatch floods must not starve installers."""
+        row = self.history.get("runs", key[4:]) if str(key).startswith("run:") else None
+        name = str((row or {}).get("name") or "").lower()
+        package = 0 if "package" in name else 1
+        return (package, self._run_id_desc(key))
+
     def pending_perf(self, count=PERF_PENDING_SLOTS):
         """Spend budget on desktop perf ingest before the rest of the cycle burns it."""
         keys = sorted((key for key in self.state["pending"] if self.needs_perf_ingest(key)),
-                      key=self._run_id_desc)
+                      key=self._perf_priority_key)
         if keys:
             self.pending(count=count, priority=set(keys[: max(count, 40)]), only_priority=True)
+
+    def late_perf_ingest(self):
+        """After runs() flips in-progress Package rows to completed, ingest their perf-metrics.
+
+        The early pending_perf pass cannot see a Package that was still running in
+        the previous snapshot; the trailing queue_perf_backfill alone left those
+        keys tries=0 when details had already exhausted the shared budget
+        (Package 47990878012 / perf-metrics-windows-x64-01db2b8c).
+        """
+        self.queue_perf_backfill()
+        saved = self.gh
+        self.gh = saved.separate_phase(requests=48, seconds=150)
+        try:
+            self.pending_perf()
+        finally:
+            saved.downloaded = max(saved.downloaded, getattr(self.gh, "downloaded", 0))
+            self.gh = saved
 
     def collect(self, changed_runs=()):
         self.changed_jobs = []
@@ -541,7 +565,10 @@ class Sync:
                 self.guarded("reconcile:" + kind, lambda k=kind: self.objects(k, "reconcile", pages=1))
             self.guarded("reconcile:runs", lambda: self.runs("reconcile", pages=1))
             self.guarded("reconcile:releases", lambda: self.releases("reconcile", pages=1))
-        self.guarded("perf_backfill", lambda: self.queue_perf_backfill())
+        # Early pending_perf cannot see Package runs that completed after the last
+        # snapshot; re-queue then spend a reserved budget so Windows/macOS
+        # perf-metrics land before the general details backlog.
+        self.guarded("perf_details_late", lambda: self.late_perf_ingest())
         self.guarded("details", lambda: self.pending(priority={"run:" + key for _, key in self.changed_jobs}))
         self.guarded("tagged", lambda: self.tagged.refresh_schema(self.gh.get_text_file, self.repo))
         self.state["last_poll"] = stamp(self.now)
