@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 from gsb.board import BoardStore, priority_from_labels
+from gsb.collectors import parse_target_completion_date
 from gsb.config import Config
 
 
@@ -69,6 +70,63 @@ class BoardLabelPriorityTests(unittest.TestCase):
             cleared = local_board.payload(snapshot)
             by_id_cleared = {item["id"]: item for item in cleared["items"]}
             self.assertIsNone(by_id_cleared["issue:10"]["priority"])
+
+    def test_parse_target_completion_date_and_board_propagation(self):
+        self.assertEqual(
+            parse_target_completion_date("### Target Completion Date (完成时间)\n\n2026-12-08"),
+            "2026-12-08",
+        )
+        self.assertEqual(
+            parse_target_completion_date(
+                "### Background\n\nHi\n\n### Target Completion Date (完成时间)\n\n2026-12-09 <!-- auto-completion-date:priority:P1 -->"
+            ),
+            "2026-12-09",
+        )
+        self.assertEqual(parse_target_completion_date("### 完成时间\n\n2026-12-10"), "2026-12-10")
+        self.assertIsNone(parse_target_completion_date("### Target Completion Date (完成时间)\n\n_No response_"))
+        self.assertIsNone(parse_target_completion_date("### Target Completion Date (完成时间)\n\n2026-99-99"))
+        self.assertIsNone(parse_target_completion_date("No completion section here"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Config(repo="example/repo", data_dir=Path(directory))
+            snapshot = {
+                "repo": "example/repo",
+                "generated_at": "2026-12-08T02:00:00Z",
+                "sections": {
+                    "issues": {
+                        "data": {
+                            "items": [
+                                {
+                                    "number": 20,
+                                    "state": "open",
+                                    "title": "Explicit field",
+                                    "url": "https://github.com/example/repo/issues/20",
+                                    "labels": [{"name": "priority:P0"}],
+                                    "assignees": [],
+                                    "target_completion_date": "2026-12-08",
+                                    "updated_at": "2026-12-08T02:00:00Z",
+                                },
+                                {
+                                    "number": 21,
+                                    "state": "open",
+                                    "title": "Fallback from body",
+                                    "url": "https://github.com/example/repo/issues/21",
+                                    "labels": [{"name": "priority:P1"}],
+                                    "assignees": [],
+                                    "body": "### Target Completion Date (完成时间)\n\n2026-12-09 <!-- auto-completion-date:priority:P1 -->",
+                                    "updated_at": "2026-12-08T01:00:00Z",
+                                },
+                            ],
+                            "closed_recent": [],
+                        }
+                    },
+                    "prs": {"data": {"items": [], "recent_merged": []}},
+                },
+            }
+            board = BoardStore(cfg, persist=False).payload(snapshot)
+            by_id = {item["id"]: item for item in board["items"]}
+            self.assertEqual(by_id["issue:20"]["target_completion_date"], "2026-12-08")
+            self.assertEqual(by_id["issue:21"]["target_completion_date"], "2026-12-09")
 
 
 if __name__ == "__main__":

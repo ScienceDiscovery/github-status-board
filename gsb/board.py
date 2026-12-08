@@ -36,6 +36,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .collectors import parse_target_completion_date
 from .config import Config
 
 PRIORITY_OPTIONS = [
@@ -300,6 +301,7 @@ class BoardStore:
             "url": issue["url"], "state": issue["state"], "author": issue.get("author"), "labels": issue.get("labels") or [],
             "assignees": issue.get("assignees") or [], "milestone": issue.get("milestone"), "comments": issue.get("comments", 0),
             "created_at": issue.get("created_at"), "updated_at": issue.get("updated_at"), "closed_at": issue.get("closed_at"),
+            "target_completion_date": issue.get("target_completion_date") or parse_target_completion_date(issue.get("body")),
             "age_days": issue.get("age_days"), "idle_days": issue.get("idle_days"),
             "linked": linked_prs, "draft": False, "review_decision": None, "ci_state": None, "merged": False,
         }
@@ -312,7 +314,8 @@ class BoardStore:
             "state": "closed" if pr.get("state") == "closed" or merged else "open", "author": pr.get("author"),
             "labels": pr.get("labels") or [], "assignees": pr.get("assignees") or [], "milestone": None,
             "comments": pr.get("comments", 0), "created_at": pr.get("created_at"), "updated_at": pr.get("updated_at"),
-            "closed_at": pr.get("merged_at") or pr.get("closed_at"), "age_days": pr.get("age_days"), "idle_days": pr.get("idle_days"),
+            "closed_at": pr.get("merged_at") or pr.get("closed_at"), "target_completion_date": None,
+            "age_days": pr.get("age_days"), "idle_days": pr.get("idle_days"),
             "linked": [{"number": n, "kind": "issue"} for n in pr.get("linked_issues") or []],
             "draft": bool(pr.get("draft")), "review_decision": pr.get("review_decision"),
             "ci_state": (pr.get("ci") or {}).get("state"), "merged": merged, "head": pr.get("head"), "base": pr.get("base"),
