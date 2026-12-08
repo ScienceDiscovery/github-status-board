@@ -3907,9 +3907,13 @@
     if (usingDemo) {
       machineNotes.push('当前为六指标契约示例预览（含 linux-x64 假数据），非 CI 实测；关闭示例预览后仅显示已采集机位。');
     } else {
-      if (!machines.some((m) => /linux/i.test(m))) machineNotes.push('Linux 暂无桌面 perf-metrics 产物（CI 未上传），机位列表不含 linux。');
+      if (!machines.some((m) => /linux/i.test(m))) {
+        machineNotes.push('Linux 暂无 perf-metrics 产物（CI 未上传），机位列表不含 linux。');
+      } else if (/linux/i.test(view.machine) && missingLaunch.length) {
+        machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只上传 size/extract/uninstall，不写 sessions.json；不是看板漏收。`);
+      }
       if (/win/i.test(view.machine) && missingLaunch.length) {
-        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无 sessions.json（workflow 未跑 smoke），不是看板漏收。`);
+        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无 sessions.json（workflow 未跑 smoke 或 smoke 未齐），不是看板漏收。`);
       }
     }
     const machineNoteHtml = machineNotes.length
