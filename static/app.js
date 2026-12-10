@@ -1750,7 +1750,7 @@
         passed, flaky, failed, skipped, executed,
         mockedTotal: mPassed + mFlaky + mFailed, mockedPassed: mPassed,
         realTotal: realExec, realPassed: caseRealPassed, realFromJobs, partial: realExec === 0,
-        passRate: e2eRec && executed > 0 ? (passed / executed) * 100 : null,
+        passRate: e2eRec && realExec > 0 && !realFromJobs && executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
         realDeliveryRate: realExec > 0 ? (rDeliveryPassed / realExec) * 100 : null,

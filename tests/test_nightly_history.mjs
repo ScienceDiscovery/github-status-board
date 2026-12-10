@@ -38,11 +38,11 @@ test('missing selected day does not display another day rate', () => {
 });
 test('job shard fallback cannot enter the case-level strict pass rate', () => {
   const result = calculate(records, { '1-1': [{ conclusion: 'success' }], '2-1': [{ conclusion: 'failure' }] }, []);
-  assert.deepEqual(result.nightlyTrendPts.map(p => p.passRate), [544 / 545 * 100, 100]);
+  assert.deepEqual(result.nightlyTrendPts.map(p => p.passRate), [null, null]);
   assert.ok(result.nightlyTrendPts.every(p => p.partial));
 });
 test('missing Real case statistics explicitly mark the Mocked-only rate as partial', () => {
   const result = calculate(records, {}, []);
-  assert.deepEqual(result.nightlyTrendPts.map(p => p.passRate), [544 / 545 * 100, 100]);
+  assert.deepEqual(result.nightlyTrendPts.map(p => p.passRate), [null, null]);
   assert.ok(result.nightlyTrendPts.every(p => p.partial));
 });
