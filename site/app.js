@@ -3992,9 +3992,11 @@
   }
   function perfNormMetric(row) {
     const k = String(row.metric || row.sessionKind || '').toLowerCase();
-    if (k === 'size' || k === 'install' || k === 'first' || k === 'warm' || k === 'chat' || k === 'uninstall') return k;
     const c = String(row.component || '').toLowerCase();
-    if (/^(?:run-enqueue|run-schedule|agent-build|skills-list|skills-import|model-dispatch|first-byte|recording-done)$/.test(c)) return 'chat';
+    if (c === 'first-chat-e2e' || /^(?:run-enqueue|run-schedule|agent-build|skills-list|skills-import|model-dispatch|first-byte|recording-done)$/.test(c)) {
+      if (!k || k === 'first' || k === 'warm' || k === 'chat') return 'chat';
+    }
+    if (k === 'size' || k === 'install' || k === 'first' || k === 'warm' || k === 'chat' || k === 'uninstall') return k;
     return 'first';
   }
   function perfBadge(st, text) {
@@ -4209,7 +4211,11 @@
       const st = metricStatusAt(m.key, activeIdx);
       const on = m.key === view.metric;
       const comps = [...(compIndex.get(m.key)?.keys() || [])];
-      const firstRow = comps.map((c) => rowAt(m.key, c, activeDay)).find((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))) || (comps.length ? rowAt(m.key, comps[0], activeDay) : null);
+      const isMeasuredRow = (r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()));
+      const headlineCandidate = (m.key === 'chat' && comps.includes('first-chat-e2e')) ? rowAt(m.key, 'first-chat-e2e', activeDay) : null;
+      const firstRow = (isMeasuredRow(headlineCandidate) ? headlineCandidate : null)
+        || comps.map((c) => rowAt(m.key, c, activeDay)).find(isMeasuredRow)
+        || (comps.length ? rowAt(m.key, comps[0], activeDay) : null);
       const hangCnt = comps.filter((c) => compStatusAt(m.key, c, activeIdx) === 'hang').length;
       const regCnt = comps.filter((c) => ['reg1', 'reg2'].includes(compStatusAt(m.key, c, activeIdx))).length;
       const dayRows = comps.map((c) => rowAt(m.key, c, activeDay));
