@@ -1747,13 +1747,13 @@
         passed, flaky, failed, skipped, executed,
         mockedTotal: mPassed + mFlaky + mFailed, mockedPassed: mPassed,
         realTotal: realExec, realPassed: rPassed, realFromJobs,
-        passRate: executed > 0 ? (passed / executed) * 100 : null,
+        passRate: e2eRec && realExec > 0 && !realFromJobs && executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
         realDeliveryRate: realExec > 0 ? (rDeliveryPassed / realExec) * 100 : null,
       };
     });
-    const activePt = nightlyTrendPts.find((p) => p.day === activeDay && p.passRate != null) || [...nightlyTrendPts].reverse().find((p) => p.passRate != null) || null;
+    const activePt = nightlyTrendPts.find((p) => p.day === activeDay && p.passRate != null) || null;
     const activeIdx = activePt ? nightlyTrendPts.findIndex((p) => p.day === activePt.day) : -1;
     const prevPt = activeIdx > 0 ? [...nightlyTrendPts.slice(0, activeIdx)].reverse().find((p) => p.passRate != null) || null : null;
     const activeAiPt = nightlyTrendPts.find((p) => p.day === activeDay && p.aiAvg != null) || [...nightlyTrendPts].reverse().find((p) => p.aiAvg != null) || null;
@@ -1864,7 +1864,7 @@
       const aiArea = aiPts.length > 1 ? `${aiPts.map(([x, y], idx) => `${idx ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')} L${aiPts[aiPts.length - 1][0].toFixed(1)},${baseY2} L${aiPts[0][0].toFixed(1)},${baseY2} Z` : '';
 
       const tone = !activePt ? '' : activePt.passRate === 100 ? 'good' : activePt.failed ? 'bad' : 'warn';
-      const kpiSub = !activePt ? '暂无可用 Nightly 用例数据'
+      const kpiSub = !activePt ? '该日用例统计数据不完整，暂不计算严格通过率'
         : `首次通过 ${n(activePt.passed)} / ${n(activePt.executed)} · ${n(activePt.failed)} FAIL · ${n(activePt.flaky)} FLAKY`
           + (activePt.mockedTotal && activePt.realTotal
             ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · ${activePt.realFromJobs ? 'Real 分片' : 'Real'} ${n(activePt.realPassed)}/${n(activePt.realTotal)}）`
