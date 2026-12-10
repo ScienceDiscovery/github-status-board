@@ -112,6 +112,8 @@ node .e2e/node_modules/playwright/cli.js test --config test/playwright.config.cj
 
 `MAX_RECORDS`、第一页 artifact 列表、快照窗口和源产物过期只限制详情，不删除已成功采集的统计。退出候选集的 ready 记录转为 `summary_only: true`，保留运行身份、总计和每个 slice 的 totals，清空 steps、bundle 和 HTML 地址。Pages 挂载阶段同样保留过期记录的摘要；不再下载或托管其详情。
 
-Nightly 严格通过率需要该运行的 Mocked 用例报告；缺失时显示“数据不完整”，不再以剩余 Real E2E 或 Job 分片数量替代完整用例统计，也不会显示另一天的通过率。
+Nightly 严格通过率需要该运行的 Mocked 用例报告；缺失时显示“数据不完整”。Mocked 存在但 Real 用例统计缺失时展示仅 Mocked 的通过率，以“仅 Mocked”标记、趋势值后的星号和提示说明统计范围；不与完整通过率计算涨跌。不再以 Job 分片数量替代用例统计，也不会显示另一天的通过率。
 
 2026-12-08、2026-12-09 的已丢失 Mocked 摘要从提交 `1f0854d4b` 的 `site/data/e2e/index.json` 恢复，分别对应 run `47990036139`（544 PASS、1 FAIL）和 `48103576416`（564 PASS）。恢复不包含步骤或 HTML。
+
+补充恢复了 Git 历史中仍可找到的 11 月 30 日至 12 月 7 日相关 Nightly 摘要。尚未找回的历史日期保持数据缺失，不以 Real 剩余记录计算通过率。
