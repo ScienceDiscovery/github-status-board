@@ -364,7 +364,7 @@ class ReplacementTests(unittest.TestCase):
             bundles = {r['artifact_id']: r['bundle'] for r in json.loads(second.files[e2e_records.INDEX])['records']}
             self.assertEqual(bundles, {104: 42, 103: 42, 102: 43, 101: 43, 100: None})
 
-    def test_expired_artifacts_leave_the_record_set_and_the_site(self):
+    def test_expired_artifacts_keep_counts_but_retire_details(self):
         with tempfile.TemporaryDirectory() as root:
             listing = [artifact(101, 901), artifact(102, 902)]
             checkout(root, refresh(Source(listing), REPO, root, snapshot(901, 902), NOW, bundle=42))
@@ -372,9 +372,37 @@ class ReplacementTests(unittest.TestCase):
             # GitHub marks 101 expired: its steps file is deleted and its HTML no longer listed.
             later = refresh(Source([artifact(101, 901, expired=True, expires=timedelta(0)), listing[1]]), REPO, root, snapshot(901, 902), NOW)
             self.assertIsNone(later.files['site/data/e2e/101.json'])
-            self.assertEqual([r['artifact_id'] for r in json.loads(later.files[e2e_records.INDEX])['records']], [102])
+            records = json.loads(later.files[e2e_records.INDEX])['records']
+            self.assertEqual([r['artifact_id'] for r in records], [102, 101])
+            self.assertTrue(records[1]['summary_only'])
+            self.assertEqual(records[1]['totals']['tests'], 4)
+            self.assertIsNone(records[1]['reports'][0]['html'])
             checkout(root, later)
             self.assertEqual(sorted(p.name for p in (Path(root) / 'site/data/e2e').iterdir()), ['102.json', 'index.json'])
+
+    def test_new_runs_cannot_evict_observed_historical_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            checkout(root, refresh(Source([artifact(101, 901)]), REPO, root, snapshot(901), NOW))
+            with patch.object(e2e_records, 'MAX_RECORDS', 1):
+                later = refresh(Source([artifact(102, 902)]), REPO, root, snapshot(902), NOW)
+            checkout(root, later)
+            records = json.loads(later.files[e2e_records.INDEX])['records']
+            historical = next(r for r in records if r['artifact_id'] == 101)
+            self.assertEqual(historical['totals'], {'tests': 4, 'passed': 1, 'failed': 1, 'flaky': 1, 'skipped': 1})
+            self.assertIsNone(historical['steps'])
+            again = refresh(Source([]), REPO, root, snapshot(), NOW)
+            self.assertEqual(len(json.loads(again.files[e2e_records.INDEX])['records']), 2)
+
+    def test_deploy_keeps_expired_statistical_summaries(self):
+        with tempfile.TemporaryDirectory() as root:
+            checkout(root, refresh(Source([artifact(101, 901)]), REPO, root, snapshot(901), NOW))
+            site = Path(root) / 'site'
+            result = attach(Source([]), BOARD, site, NOW + timedelta(days=20), wait=0)
+            records = json.loads((site / 'data/e2e/index.json').read_text())['records']
+            self.assertEqual(result['attached'], 0)
+            self.assertEqual(records[0]['totals']['tests'], 4)
+            self.assertTrue(records[0]['summary_only'])
+            self.assertFalse((site / 'data/e2e/101.json').exists())
 
     def test_limits_and_failures_degrade_instead_of_failing(self):
         with tempfile.TemporaryDirectory() as root:
@@ -390,7 +418,10 @@ class ReplacementTests(unittest.TestCase):
             # Without a listing, stored expiry still retires records; nothing is downloaded.
             offline = Source([], fail=GitHubError('down', kind='network'))
             result = refresh(offline, REPO, root, snapshot(901, 902, 903, 904), NOW + timedelta(days=11))
-            self.assertEqual((json.loads(result.files[e2e_records.INDEX])['records'], offline.downloads), ([], []))
+            retained = json.loads(result.files[e2e_records.INDEX])['records']
+            self.assertEqual({r['artifact_id'] for r in retained}, {101, 102})
+            self.assertTrue(all(r['summary_only'] for r in retained))
+            self.assertEqual(offline.downloads, [])
             self.assertIsNone(result.files['site/data/e2e/101.json'])
 
     def test_board_window_comes_from_lanes_lines_and_recent_runs(self):

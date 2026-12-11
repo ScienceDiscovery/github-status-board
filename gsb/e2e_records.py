@@ -1,7 +1,7 @@
 """E2E run records: Playwright case steps and HTML reports for runs on the board.
 
-The incremental history keeps only counts. Records are replaced on every
-collection instead. One listing of the newest ``e2e-results`` artifacts (a
+Observed counts and per-slice totals survive detail expiry as summary-only
+records. Detailed records are replaced on every collection. One listing of the newest ``e2e-results`` artifacts (a
 single page, no cursor) is matched against the runs the snapshot shows, and the
 newest unexpired ones are kept, at most MAX_RECORDS. Case steps are small public
 JSON under site/data/e2e/. HTML reports never enter git. A collection writes the
@@ -444,8 +444,18 @@ class Records:
                 target.write_bytes(data)
 
 
+def statistical_summary(record):
+    """Keep observed counts after details leave the rolling artifact window."""
+    if record.get("status") != "ready" or not record.get("totals") or not record.get("reports"):
+        return None
+    return {**record, "summary_only": True, "steps": None, "bundle": None,
+            "reports": [{"slice": rep["slice"], "totals": rep.get("totals"),
+                         "html": None, "reason": "details_retired"}
+                        for rep in record["reports"]]}
+
+
 def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOADS, max_bytes=ARTIFACT_BYTES):
-    """Replace the record set for this collection. GitHub and artifact failures
+    """Replace details and retain historical summaries. GitHub and artifact failures
     keep previously ready records; new records degrade without failing collection."""
     from .sync import BudgetExhausted
 
@@ -503,7 +513,7 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
     records, fetched, downloaded = [], 0, 0
     for artifact in candidates:
         prior = old.get(artifact["id"])
-        if artifact.get("stored") or (prior and prior.get("version") == VERSION and prior.get("status") in ("ready", "unreadable", "empty", "too_large")):
+        if artifact.get("stored") or (prior and not prior.get("summary_only") and prior.get("version") == VERSION and prior.get("status") in ("ready", "unreadable", "empty", "too_large")):
             if prior:
                 records.append({**prior, "expires_at": artifact.get("expires_at") or prior.get("expires_at")})
             continue
@@ -557,10 +567,14 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
             shown -= len(s["cases"])
         out.files["site/" + record["steps"]] = encode({"artifact_id": artifact["id"], "run_id": record["run_id"], "slices": detail})
     ids = {r["artifact_id"] for r in records}
-    # Bounded replacement: steps of records that left the set are deleted, with any stray file.
+    # Retire bounded details, but never evict successfully observed statistics.
     for aid, r in old.items():
         if aid not in ids and r.get("steps"):
             out.files["site/" + r["steps"]] = None
+        if aid not in ids:
+            summary = statistical_summary(r)
+            if summary:
+                records.append(summary)
     folder = root / "site/data/e2e"
     for path in folder.glob("*.json") if folder.is_dir() else []:
         rel = f"site/data/e2e/{path.name}"
@@ -596,7 +610,16 @@ def attach(gh, repository, site, now, *, wait=300, sleep=time.sleep, clock=time.
     doc = read_json(path, None)
     if not isinstance(doc, dict):
         return {"records": 0, "attached": 0}
-    records = [r for r in doc.get("records", []) if isinstance(r, dict) and _time(r.get("expires_at")) > now]
+    records = []
+    for r in doc.get("records", []):
+        if not isinstance(r, dict):
+            continue
+        if _time(r.get("expires_at")) > now:
+            records.append(r)
+        else:
+            summary = statistical_summary(r)
+            if summary:
+                records.append(summary)
     for r in doc.get("records", []):
         if r not in records and isinstance(r, dict) and re.fullmatch(r"data/e2e/[0-9]{1,20}\.json", str(r.get("steps"))):
             (site / r["steps"]).unlink(missing_ok=True)
