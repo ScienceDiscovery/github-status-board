@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: "22"
       - run: python3 -m unittest discover -s tests -v
-      - run: node --test tests/test_perf_card_rules.mjs tests/test_nightly_history.mjs
+      - run: node --test tests/test_perf_card_rules.mjs tests/test_nightly_history.mjs tests/test_hyperbot_scores.mjs
       - run: node test/sync-e2e.mjs
       - run: node .e2e/node_modules/playwright/cli.js test --config test/playwright.config.cjs
       - uses: actions/upload-artifact@v4
