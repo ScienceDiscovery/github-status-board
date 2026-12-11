@@ -3615,8 +3615,20 @@
     const tables = [...(td.summary_tables || []), ...(td.summary_table_history || [])]
       .filter((r) => r?.table && own(r) && (r.table?.group?.key || '') !== 'merge')
       .sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0));
-    const latestTbl = tables[0] || null;
-    if (latestTbl) {
+    // Nightly and Release publish different suites. Keep the newest table
+    // for each suite instead of letting the latest Nightly hide Release DA.
+    const latestBySuite = new Map();
+    for (const item of tables) {
+      const key = summaryColumn(item.table, 'case', 'case');
+      for (const row of item.table.rows || []) {
+        const raw = String(row[key] || '').trim();
+        if (!raw) continue;
+        if (/^da-/i.test(raw) && item.table?.group?.key !== 'release') continue;
+        const suite = suiteOf(raw).key;
+        if (!latestBySuite.has(suite)) latestBySuite.set(suite, item);
+      }
+    }
+    for (const latestTbl of new Set(latestBySuite.values())) {
       runId = String(latestTbl.run_id || '');
       createdAt = latestTbl.created_at || '';
       const caseKey = summaryColumn(latestTbl.table, 'case', 'case');
@@ -3628,18 +3640,22 @@
       for (const row of latestTbl.table.rows || []) {
         const raw = String(row[caseKey] || '').trim();
         if (!raw) continue;
+        const suite = suiteOf(raw);
+        if (latestBySuite.get(suite.key) !== latestTbl) continue;
         const st = String(row[statusKey] || '').toLowerCase();
         delivery.total += 1;
         if (st === 'passed') delivery.passed += 1;
-        const suite = suiteOf(raw);
         const rawSc = parseNum(row[scoreKey]);
         const sc = rawSc != null ? norm100(rawSc, /^PUCT|^DRB-/i.test(raw) ? 'ratio' : 'score100') : null;
         cases.set(raw, {
           raw, suite: suite.key, tag: suite.tag, status: st,
           score: sc, durationMin: parseNum(row[durKey]), tokens: parseNum(row[tokKey]), memoryGb: parseNum(row[memKey]),
+          run_id: latestTbl.run_id, created_at: latestTbl.created_at,
           points: [],
         });
       }
+    }
+    {
       // Build historical score points from summary_table_history (oldest -> newest)
       for (const item of [...tables].reverse()) {
         const cKey = summaryColumn(item.table, 'case', 'case');
@@ -3648,9 +3664,9 @@
         for (const row of item.table.rows || []) {
           const raw = String(row[cKey] || '').trim();
           const entry = cases.get(raw);
-          if (!entry) continue;
+          if (!entry || (/^da-/i.test(raw) && item.table?.group?.key !== 'release')) continue;
           const v = parseNum(row[sKey]);
-          if (v != null) entry.points.push({ day: dy, score: norm100(v, /^PUCT|^DRB-/i.test(raw) ? 'ratio' : 'score100'), run_id: item.run_id });
+          if (v != null && !entry.points.some((p) => String(p.run_id) === String(item.run_id))) entry.points.push({ day: dy, score: norm100(v, /^PUCT|^DRB-/i.test(raw) ? 'ratio' : 'score100'), run_id: item.run_id });
         }
       }
     }
@@ -3756,7 +3772,7 @@
     const usingDemo = !realHyper.hasReal && view.demo && baseData.hasReal;
     const hyper = realHyper.hasReal ? realHyper : (usingDemo ? hbDemoOverlay(baseData) : realHyper);
 
-    let html = sectionHead('Hyperbot vs JiuwenSwarm 后端替换评分对照台', '对齐 main (jiuwenswarm) 基准用例，实时监控后端替换后的质量分差、退化拦截与资源开销');
+    let html = sectionHead('Hyperbot vs JiuwenSwarm 后端替换评分对照台', '对齐 main (jiuwenswarm) 基准用例，对比 Nightly 的 DRB / Research Team / PUCT 与 Release 的 BiomniBench-DA 评分、退化及资源开销');
     if (!realHyper.hasReal) {
       html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? 'backend/hyperbot 尚未采集到 real-e2e-results 评分产物（当前展示基于 main 真实基线的示例预览）' : 'backend/hyperbot 尚未采集到 real-e2e-results 评分产物'}</div><div>待 <code>backend/hyperbot</code> 分支运行 Release / Nightly 门禁并上传 <code>real-e2e-results</code> 后，看板将自动切换为真实实测对比。<button type="button" class="btn small" style="margin-left:8px" data-hb-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
       if (!usingDemo) return html;
@@ -3818,10 +3834,12 @@
 
     const SUITE_ORDER = ['BiomniBench-DA', 'DeepResearchBench', 'Research Team', 'PUCT Compression'];
     const suiteCardsHtml = SUITE_ORDER.map((sk) => {
-      const list = scoredPairs.filter((p) => p.suite === sk);
+      const list = pairs.filter((p) => p.suite === sk);
       if (!list.length) return '';
-      const bA = avg(list.map((p) => p.base.score)), hA = avg(list.map((p) => p.hyper.score));
-      const dA = hA - bA, active = view.suite === sk;
+      const paired = list.filter((p) => p.base?.score != null && p.hyper?.score != null);
+      const bA = avg(paired.map((p) => p.base.score)), hA = avg(paired.map((p) => p.hyper.score));
+      const dA = bA != null && hA != null ? hA - bA : null, active = view.suite === sk;
+      if (dA == null) return `<button type="button" class="hb-suite-card${active ? ' on' : ''}" data-hb-suite="${esc(active ? 'ALL' : sk)}" aria-pressed="${active}"><div class="hb-suite-head"><span>${esc(sk)} (${n(list.length)})</span>${badge('等待双方评分', 'warn')}</div><div class="muted">main 有分数 ${n(list.filter((p) => p.base?.score != null).length)} 条 · hyperbot 有分数 ${n(list.filter((p) => p.hyper?.score != null).length)} 条</div></button>`;
       return `<button type="button" class="hb-suite-card${active ? ' on' : ''}" data-hb-suite="${esc(active ? 'ALL' : sk)}" aria-pressed="${active}">
         <div class="hb-suite-head"><span>${esc(sk)} (${n(list.length)})</span>${badge(`${dA >= 0 ? '▲ +' : '▼ '}${dA.toFixed(1)}`, dA >= 0 ? 'good' : dA > -2 ? 'warn' : 'bad')}</div>
         <div class="hb-bar-row"><span>hyperbot</span><div class="hb-bar-track"><div class="hb-bar-fill ${dA < -2 ? 'bad' : 'hyper'}" style="width:${Math.min(100, hA).toFixed(1)}%"></div></div><strong>${hA.toFixed(1)}</strong></div>
