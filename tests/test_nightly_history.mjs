@@ -46,3 +46,20 @@ test('missing Real case statistics explicitly mark the Mocked-only rate as parti
   assert.deepEqual(result.nightlyTrendPts.map(p => p.passRate), [null, null]);
   assert.ok(result.nightlyTrendPts.every(p => p.partial));
 });
+
+
+test('Release summary survives missing steps and history-window membership', () => {
+  const start = source.indexOf('  function e2eRuns() {');
+  const end = source.indexOf('  const e2eHasData', start);
+  const runs = new Function('STATE', 'lineRunInfo', 'lineReleaseRunIds', 'realE2eTotalsByRun', 'beijingParts',
+    source.slice(start, end) + '; return e2eRuns();');
+  const record = { run_id: 48331879164, artifact_id: 1, status: 'ready', summary_only: true,
+    title: 'Release', branch: 'main', steps: null, created_at: '2026-12-09T19:36:33Z',
+    totals: {tests: 586}, reports: [{totals: {tests: 586, passed: 584, flaky: 2}}] };
+  const result = runs({e2e: {records: [record]}}, () => new Map(), () => new Set(), () => new Map(), () => ({}));
+  assert.equal(result.length, 1);
+  assert.equal(result[0].isRelease, true);
+  assert.equal(result[0].totals.tests, 586);
+  assert.equal(result[0].totals.passed, 584);
+  assert.equal(result[0].record.steps, null);
+});

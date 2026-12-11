@@ -2847,7 +2847,9 @@
     const info = lineRunInfo();
     const releaseIds = lineReleaseRunIds();
     const realByRun = realE2eTotalsByRun();
-    return e2eRecords().map((record) => {
+    // Summary records remain valid even when their step files have retired.
+    // Branch and Release identity are checked by e2eBoardModel below.
+    return (STATE.e2e?.records || []).filter((r) => r.status === 'ready' && r.reports?.length && r.totals?.tests > 0).map((record) => {
       const mockedTotals = { tests: 0, passed: 0, failed: 0, flaky: 0, skipped: 0 };
       for (const report of record.reports || []) for (const key of Object.keys(mockedTotals)) mockedTotals[key] += Number(report.totals?.[key]) || 0;
       const realTotals = realByRun.get(String(record.run_id)) || null;
@@ -2858,7 +2860,7 @@
       const quality = record.quality && typeof record.quality === 'object' ? record.quality : null;
       const checkpoints = quality?.checkpoints || {};
       const isRelease = releaseIds.has(String(record.run_id)) || /^release$/i.test(String(record.title || run?.workflow || '').trim());
-      return { record, totals, mockedTotals, realTotals, executed, quality, isRelease, passRate: executed > 0 ? (totals.passed / executed) * 100 : null, ...beijingParts(record.created_at),
+      return { record, totals, mockedTotals, realTotals, executed, quality, isRelease, createdAt: run?.created_at || record.created_at, passRate: executed > 0 ? (totals.passed / executed) * 100 : null, ...beijingParts(run?.created_at || record.created_at),
         aiAvg: typeof quality?.ai?.avg === 'number' ? quality.ai.avg : null,
         cpRate: Number(checkpoints.total) > 0 ? (Number(checkpoints.passed) / Number(checkpoints.total)) * 100 : null,
         branch: record.branch || run?.branch || '', sha: record.sha || run?.sha || '', event: record.event || run?.event || '',
@@ -3476,7 +3478,7 @@
       const why = !STATE.snap ? '暂无数据' : !STATE.e2e ? '尚未读取到 E2E 执行记录'
         : others ? `${line?.ref || '当前分支线'} 分支自身在产物保留期内没有 Release CI 门禁的 e2e-results 执行记录（另有 ${n(others)} 次非 Release 或其他分支运行，不计入本看板）`
         : '当前分支线在产物保留期内没有 Release CI 门禁的 e2e-results 执行记录';
-      return wrap(sectionHead('E2E 质量看板', '按次展示 e2e-results 产物的严格通过率、失败 / 重试用例与逐用例矩阵') + `<div class="card ue2e-empty-card"><h3>等待 E2E 执行记录</h3><p class="muted">${esc(why)}。看板读取 <code>data/e2e/index.json</code>，支持逐次通过率趋势、新增退化识别、失败 / 重试通过分列和用例 × 运行矩阵；在此之前先展示产物用例计数。</p></div>` + testsInventoryTiles(d));
+      return wrap(sectionHead('Release 质量看板', '按次展示 e2e-results 产物的严格通过率、失败 / 重试用例与逐用例矩阵') + `<div class="card ue2e-empty-card"><h3>等待 E2E 执行记录</h3><p class="muted">${esc(why)}。看板读取 <code>data/e2e/index.json</code>，支持逐次通过率趋势、新增退化识别、失败 / 重试通过分列和用例 × 运行矩阵；在此之前先展示产物用例计数。</p></div>` + testsInventoryTiles(d));
     }
     const selected = new Set(view.branches);
     const t = current.totals;
@@ -3488,7 +3490,7 @@
       </div>` : '';
     const controls = `<div class="ue2e-controls">
       <div class="ue2e-controls-left">
-        <div class="ue2e-meta-line">${status}<span>分支 <code>${esc(current.branch || '—')}</code></span><span>运行 ${current.url ? link(current.url, `#${esc(current.record.run_id)}`) : `#${esc(current.record.run_id)}`}</span><span>${esc(shortDateTime(current.record.created_at))}</span>${/^https:\/\//.test(current.record.artifact_url || '') ? link(current.record.artifact_url, '产物 ↗', ' class="btn small"') : ''}</div>
+        <div class="ue2e-meta-line">${status}<span>分支 <code>${esc(current.branch || '—')}</code></span><span>运行 ${current.url ? link(current.url, `#${esc(current.record.run_id)}`) : `#${esc(current.record.run_id)}`}</span><span>${esc(shortDateTime(current.createdAt || current.record.created_at))}</span>${/^https:\/\//.test(current.record.artifact_url || '') ? link(current.record.artifact_url, '产物 ↗', ' class="btn small"') : ''}</div>
         <div class="ue2e-meta-sub muted">${esc(UE2E_EVENT[current.event] || current.event || '运行')} · <code>${esc(current.sha ? current.sha.slice(0, 12) : '—')}</code> · ${n(current.record.reports?.length || 0)} 份 Playwright 报告 · 产物保留至 ${esc(date(current.record.expires_at))}</div>
       </div>
       <div class="ue2e-controls-right">
@@ -3552,7 +3554,7 @@
       { label: 'UT & ST 测试用例', value: utStHas ? n(utStTests) : '—', sub: utStHas ? `${utStParts.join(' · ')} · ${n(utStPassed)} 通过 · ${n(utStFailed)} 失败 · ${n(utStSkipped)} 跳过` : (ut || st) ? '产物存在但没有解析出用例数' : '无产物', tone: utStFailed ? 'bad' : utStHas ? 'good' : '' },
     );
     const kpis = tiles(kpiItems);
-    const notices = (loading ? `<div class="muted" role="status">正在读取 ${n(loading)} 份执行记录…</div>` : '') + (unreadable ? `<div class="muted" role="status">${n(unreadable)} 份执行记录暂不可读取，已展示其余可用用例。</div>` : '');
+    const notices = (current.record.summary_only ? '<div class="muted" role="status">该次运行的用例详情已退出保留窗口，现展示已保存的统计摘要；逐用例结果与矩阵不可用。</div>' : '') + (loading ? `<div class="muted" role="status">正在读取 ${n(loading)} 份执行记录…</div>` : '') + (unreadable ? `<div class="muted" role="status">${n(unreadable)} 份执行记录暂不可读取，已展示其余可用用例。</div>` : '');
     const shownDays = new Set(desc.map((r) => r.day)).size;
     const scoreChartRuns = hasEmbeddedQuality ? desc.slice().reverse() : realQualityRuns;
     const scoreChartSub = hasEmbeddedQuality
@@ -3560,7 +3562,7 @@
       : realQualityRuns.length
         ? `近 ${n(realQualityRuns.length)} 次 Real E2E 运行 · 左轴 AI 综合均分（0–10）· 右轴 交付通过率 · 综合 BiomniBench-DA / DRB / TC & PUCT / Playwright Real`
         : `近 ${n(desc.length)} 次运行 · 左轴 AI 综合均分（0–10）· 右轴 检查点通过率 · 来源：产物 quality.json`;
-    return wrap(sectionHead('E2E 质量看板', `已采集 ${n(all.length)} 次运行 · 覆盖 ${n(days.length)} 个执行日 · 按次展示 · 展示最近 ${n(desc.length)} 次 / ${n(shownDays)} 天`)
+    return wrap(sectionHead('Release 质量看板', `已采集 ${n(all.length)} 次运行 · 覆盖 ${n(days.length)} 个执行日 · 按次展示 · 展示最近 ${n(desc.length)} 次 / ${n(shownDays)} 天`)
       + `<div class="card ue2e-hero-card">${controls}</div>${kpis}${notices}`
       + `<div class="ue2e-charts-grid">${card('E2E 通过率与结果分布趋势（按次）', ue2ePassTrendChart(desc.slice().reverse(), current), { sub: `近 ${n(desc.length)} 次运行 · 覆盖 ${n(shownDays)} 天 · 同日按时间顺序展示，不按日平均 · Asia/Shanghai` })}${card('关键质量分数趋势（AI 综合均分 & 交付/检查点）', ue2eScoreTrendChart(scoreChartRuns, current), { sub: scoreChartSub })}</div>`
       + ue2eIssuesPanel(current, diff, loading)
