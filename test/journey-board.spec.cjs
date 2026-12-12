@@ -554,7 +554,15 @@ test('Nightly panoramic wall shows 7/14-day timeline, tile sparkbars, and inspec
   await wall.locator('[data-ngw-range="7"]').click();
   await expect(wall.locator('.ngw-day')).toHaveCount(7);
   await wall.locator('[data-ngw-range="14"]').click();
-  await expect(wall.locator('.ngw-day')).toHaveCount(12);
+  // Include the CI-only Nightly day even though it published no E2E report.
+  await expect(wall.locator('.ngw-day')).toHaveCount(13);
+  const selectedDay = await wall.locator('.ngw-day.on').getAttribute('data-ngw-day');
+  await wall.locator('[data-ngw-day="2026-09-13"]').first().click();
+  await expect(wall).toContainText('尚未读取到 E2E 用例数据');
+  await expect(wall).toContainText('严格通过率：—');
+  await expect(wall.locator('.ngw-cal-left')).toContainText('#412');
+  await wall.locator(`.ngw-day[data-ngw-day="${selectedDay}"]`).click();
+
 
   // Inspect DRB-59 (failed on latest day) and switch single-metric trend tabs.
   await wall.locator('[data-ngw-tile="case:DRB-59"]').click();
