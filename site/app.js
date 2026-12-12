@@ -1297,7 +1297,8 @@
         return (Number(t.passed) || 0) + (Number(t.flaky) || 0) + (Number(t.failed) || 0) > 0;
       });
     };
-    const allDays = [...daySet].filter(dayHasE2eData).sort();
+    // A Nightly run remains visible even when it failed before publishing E2E artifacts.
+    const allDays = [...daySet].filter((dy) => runsByDay.has(dy) || dayHasE2eData(dy)).sort();
     if (!allDays.length && !realCases.length) {
       return html + `<div class="banner warn"><span class="icon">▲</span><div><div class="title">尚未读取到 Nightly / Real E2E 记录</div><div>需要可解析的 <code>real-e2e-results</code> 或 Nightly 运行记录。</div></div></div>`;
     }
@@ -1488,7 +1489,7 @@
     }).join('');
 
     const runMeta = activeRun
-      ? `${activeDay} · ${/^https:\/\//.test(activeRun.url || '') ? link(activeRun.url, `Run #${esc(activeRun.run_id)}`) : `Run #${esc(activeRun.run_id)}`} · <code>${esc(activeRun.branch || '—')}</code>${activeRun.duration_s ? ` · 耗时 ${dur(activeRun.duration_s)}` : ''}`
+      ? `${activeDay} · ${/^https:\/\//.test(activeRun.url || '') ? link(activeRun.url, `Run #${esc(activeRun.run_id)}`) : `Run #${esc(activeRun.run_id)}`} · <code>${esc(activeRun.branch || '—')}</code> · ${esc(CONCLUSION_NAME[activeRun.conclusion] || activeRun.conclusion || '排队 / 运行中')}${activeRun.duration_s ? ` · 耗时 ${dur(activeRun.duration_s)}` : ''}`
       : `${activeDay || '—'} · 来自已保存的 Real E2E 历史`;
 
     // 2) Panoramic Tile Wall
@@ -2055,6 +2056,7 @@
         <div class="ngw-day-strip">${dayStripHtml}</div>
         ${sameDayRunsHtml}
       </div>
+      ${!dayHasE2eData(activeDay) ? `<div class="banner warn"><div><strong>${esc(activeDay)} 尚未读取到 E2E 用例数据</strong><div>该日 Nightly 运行已列出；可能尚未产出或尚未采集到 E2E 报告。严格通过率：—，请查看所选运行状态与 Job 日志。</div></div></div>` : ''}
       ${nightlyTrendHtml}
       ${nightlyIssuesHtml}
       <div class="card ngw-wall">

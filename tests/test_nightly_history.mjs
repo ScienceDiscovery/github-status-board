@@ -63,3 +63,12 @@ test('Release summary survives missing steps and history-window membership', () 
   assert.equal(result[0].totals.passed, 584);
   assert.equal(result[0].record.steps, null);
 });
+
+
+test('Nightly days without E2E artifacts remain visible, including failed and queued runs', () => {
+  const start = source.indexOf('    const allDays = [...daySet]');
+  const end = source.indexOf('    if (!allDays.length', start);
+  const select = new Function('daySet', 'runsByDay', 'dayHasE2eData', source.slice(start, end) + ';return allDays;');
+  const days = new Set(['2026-12-10', '2026-12-12', '2026-12-13']);
+  assert.deepEqual(select(days, new Map([['2026-12-12', [{conclusion: 'failure'}]], ['2026-12-13', [{conclusion: null}]]]), d => d === '2026-12-10'), [...days]);
+});
