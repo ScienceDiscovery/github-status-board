@@ -35,7 +35,7 @@ ARTIFACT = "e2e-results"
 BUNDLE = "e2e-html"
 BUNDLE_WORKFLOW = ".github/workflows/collect.yml"
 INDEX = "site/data/e2e/index.json"
-VERSION = 4
+VERSION = 5
 MAX_RECORDS = 20                  # newest unexpired artifacts that get records
 MAX_DOWNLOADS = 2                 # source artifact downloads per collection
 MAX_GATE_LOOKUPS = 12             # per-run artifact lookups for Nightly / Release gates
@@ -401,7 +401,9 @@ def _meta(artifact, run, repo):
     run_id = source.get("id")
     return {"artifact_id": artifact["id"], "run_id": run_id, "branch": run.get("branch") or source.get("head_branch"),
             "sha": source.get("head_sha") or run.get("sha"), "event": run.get("event"), "title": run.get("title"),
-            "created_at": artifact.get("created_at"), "expires_at": artifact.get("expires_at"),
+            "created_at": artifact.get("created_at"), "run_created_at": run.get("created_at"),
+            "attempt": run.get("attempt", 1), "conclusion": run.get("conclusion"),
+            "status_run": run.get("status"), "expires_at": artifact.get("expires_at"),
             "run_url": f"https://github.com/{repo}/actions/runs/{run_id}",
             "artifact_url": f"https://github.com/{repo}/actions/runs/{run_id}/artifacts/{artifact['id']}",
             # Fork pull requests upload artifacts too; their HTML is never served from the board.
@@ -449,7 +451,7 @@ def statistical_summary(record):
     if record.get("status") != "ready" or not record.get("totals") or not record.get("reports"):
         return None
     return {**record, "summary_only": True, "steps": None, "bundle": None,
-            "reports": [{"slice": rep["slice"], "totals": rep.get("totals"),
+            "reports": [{"slice": rep["slice"], "totals": rep.get("totals"), "outcomes": rep.get("outcomes"),
                          "html": None, "reason": "details_retired"}
                         for rep in record["reports"]]}
 
@@ -556,7 +558,10 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
                 room -= report["bytes"]
                 out.html[(artifact["id"], s["slice"])] = html[s["slice"]]
                 out.expires[artifact["id"]] = artifact.get("expires_at")
-            record["reports"].append({"slice": s["slice"], "totals": s["totals"], **report})
+            # Compact identities survive detail retirement and allow exact rerun reconciliation.
+            outcomes = {json.dumps([c.get("file"), c.get("title"), c.get("project")], ensure_ascii=False): c.get("status")
+                        for c in s["cases"]}
+            record["reports"].append({"slice": s["slice"], "totals": s["totals"], "outcomes": outcomes, **report})
         if html:
             record["bundle"] = bundle
         # Cases beyond the cap still count; only their details are omitted.

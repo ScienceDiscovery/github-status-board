@@ -63,3 +63,24 @@ test('Release summary survives missing steps and history-window membership', () 
   assert.equal(result[0].totals.passed, 584);
   assert.equal(result[0].record.steps, null);
 });
+
+
+test('Nightly days without E2E artifacts remain visible, including failed and queued runs', () => {
+  const start = source.indexOf('    const allDays = [...daySet]');
+  const end = source.indexOf('    if (!allDays.length', start);
+  const select = new Function('daySet', 'runsByDay', 'dayHasE2eData', source.slice(start, end) + ';return allDays;');
+  const days = new Set(['2026-12-10', '2026-12-12', '2026-12-13']);
+  assert.deepEqual(select(days, new Map([['2026-12-12', [{conclusion: 'failure'}]], ['2026-12-13', [{conclusion: null}]]]), d => d === '2026-12-10'), [...days]);
+});
+
+
+test('rerun reconciliation matches cases and preserves recovered failures as flaky', () => {
+  const start = source.indexOf('    const findDayE2eRec =');
+  const end = source.indexOf('    const dayHasE2eData', start);
+  const select = new Function('STATE', 'runByDay', 'isNightlyE2eRec', 'scoreDay', source.slice(start,end) + ';return findDayE2eRec("day");');
+  const rec = (date, outcomes) => ({run_id: 1, status: 'ready', created_at: date, reports: [{slice: 'mocked', outcomes, totals: {tests: 2}}]});
+  const result = select({e2e:{records:[rec('2026-12-10', {a:'failed',b:'passed'}),rec('2026-12-11',{a:'passed',b:'passed'})]}}, new Map([['day',{run_id:1}]]),()=>true,()=> 'day');
+  assert.deepEqual(result.reports[0].totals,{tests:2,passed:1,failed:0,flaky:1,skipped:0});
+  const unknown=select({e2e:{records:[rec('2026-12-10',null),rec('2026-12-11',null)]}},new Map([['day',{run_id:1}]]),()=>true,()=> 'day');
+  assert.equal(unknown.reports[0].rerun_unknown,true);
+});
