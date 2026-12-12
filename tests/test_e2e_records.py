@@ -321,7 +321,7 @@ class ReplacementTests(unittest.TestCase):
             # Keeping version 2 makes the failed upgrades retryable on the next collection.
             retried = refresh(Source(listing), REPO, root, snapshot(900, 901, 902), NOW, bundle=43)
             self.assertEqual([(r['artifact_id'], r['version'], r['bundle']) for r in json.loads(retried.files[e2e_records.INDEX])['records']],
-                             [(102, 4, 43), (101, 4, 43), (100, 2, 41)])
+                             [(102, e2e_records.VERSION, 43), (101, e2e_records.VERSION, 43), (100, 2, 41)])
 
     def test_old_ready_records_are_downloaded_again_newest_first_with_the_same_limit(self):
         with tempfile.TemporaryDirectory() as root:
@@ -335,7 +335,7 @@ class ReplacementTests(unittest.TestCase):
             self.assertEqual(source.downloads, [102, 101])
             records = json.loads(result.files[e2e_records.INDEX])['records']
             self.assertEqual([(r['artifact_id'], r['status'], r['version'], r['bundle']) for r in records],
-                             [(102, 'ready', 4, 42), (101, 'ready', 4, 42), (100, 'ready', 2, 41)])
+                             [(102, 'ready', e2e_records.VERSION, 42), (101, 'ready', e2e_records.VERSION, 42), (100, 'ready', 2, 41)])
             checkout(root, result)
             source = Source(listing)
             refresh(source, REPO, root, snapshot(900, 901, 902), NOW, bundle=43)

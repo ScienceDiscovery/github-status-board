@@ -1218,6 +1218,7 @@
       if (rc !== rp) return rc > rp;
       return (Date.parse(cand.created_at) || 0) >= (Date.parse(prev.created_at) || 0);
     };
+    const canonicalRuns = new Map();
     const runByDay = new Map();
     const runsByDay = new Map();
     const addDayRun = (dy, cand) => {
@@ -1251,11 +1252,14 @@
         if (!dy) continue;
         daySet.add(dy);
         const cand = { run_id: r.id, attempt: r.attempt || 1, created_at: r.created_at, conclusion: r.conclusion, duration_s: r.duration_s, event: r.event, branch: r.branch, url: r.url, artifact_status: '' };
+        const previous = canonicalRuns.get(String(r.id));
+        if (!previous || (cand.attempt || 1) >= (previous.attempt || 1)) canonicalRuns.set(String(r.id), cand);
         addDayRun(dy, cand);
         if (isBetterRun(runByDay.get(dy), cand)) runByDay.set(dy, cand);
       }
     }
-    for (const r of scoreRuns || []) {
+    for (const raw of scoreRuns || []) {
+      const r = { ...raw, ...canonicalRuns.get(String(raw.run_id)) };
       if (!ownBranch(r)) continue;
       const dy = scoreDay(r.created_at);
       if (!dy) continue;
@@ -1269,10 +1273,13 @@
       }
     }
     for (const er of (STATE.e2e?.records || []).filter(isNightlyE2eRec)) {
-      const dy = scoreDay(er.created_at);
+      const known = canonicalRuns.get(String(er.run_id));
+      const created = known?.created_at || er.run_created_at;
+      if (!created) continue; // Artifact upload time is never a run start time.
+      const dy = scoreDay(created);
       if (!dy || !er.run_id) continue;
       daySet.add(dy);
-      addDayRun(dy, { run_id: er.run_id, attempt: er.attempt || 1, created_at: er.created_at, conclusion: er.conclusion || '', event: er.event || '', branch: er.branch || '', url: er.run_url || '' });
+      addDayRun(dy, known || { run_id: er.run_id, attempt: er.attempt || 1, created_at: created, conclusion: er.conclusion || '', event: er.event || '', branch: er.branch || '', url: er.run_url || '' });
     }
     for (const [dy, list] of runsByDay.entries()) {
       list.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
@@ -1284,7 +1291,27 @@
       const r = runByDay.get(dy);
       const recs = (STATE.e2e?.records || []).filter((er) => er?.status === 'ready' && er.reports?.length);
       if (r?.run_id) {
-        return recs.find((er) => String(er.run_id) === String(r.run_id)) || null;
+        const matching = recs.filter((er) => String(er.run_id) === String(r.run_id)).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+        if (!matching.length) return null;
+        const latest = matching.at(-1);
+        const reports = new Map();
+        for (const record of matching) for (const report of record.reports || []) {
+          const prior = reports.get(report.slice);
+          if (!prior) { reports.set(report.slice, report); continue; }
+          if (!prior.outcomes || !report.outcomes) {
+            // Never infer recovered cases from job counts or aggregate totals.
+            reports.set(report.slice, { ...report, rerun_unknown: true });
+            continue;
+          }
+          const outcomes = { ...prior.outcomes };
+          for (const [key, status] of Object.entries(report.outcomes)) {
+            outcomes[key] = status === 'passed' && ['failed', 'flaky'].includes(outcomes[key]) ? 'flaky' : status;
+          }
+          const totals = { tests: 0, passed: 0, failed: 0, flaky: 0, skipped: 0 };
+          for (const status of Object.values(outcomes)) { totals.tests++; if (status in totals) totals[status]++; }
+          reports.set(report.slice, { ...report, outcomes, totals, rerun_unknown: prior.rerun_unknown || false });
+        }
+        return { ...latest, reports: [...reports.values()] };
       }
       return recs.find((er) => isNightlyE2eRec(er) && scoreDay(er.created_at) === dy) || null;
     };
@@ -1751,7 +1778,7 @@
         passed, flaky, failed, skipped, executed,
         mockedTotal: mPassed + mFlaky + mFailed, mockedPassed: mPassed,
         realTotal: realExec, realPassed: caseRealPassed, realFromJobs, partial: realExec === 0,
-        passRate: e2eRec && realExec > 0 && !realFromJobs && executed > 0 ? (passed / executed) * 100 : null,
+        passRate: e2eRec && !e2eRec.reports.some((rep) => rep.rerun_unknown) && realExec > 0 && !realFromJobs && executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
         realDeliveryRate: realExec > 0 ? (rDeliveryPassed / realExec) * 100 : null,
@@ -2042,7 +2069,7 @@
           const isOn = activeRun && String(r.run_id) === String(activeRun.run_id);
           const timeStr = r.created_at ? new Date(Date.parse(r.created_at) + 8 * 3600000).toISOString().slice(11, 16) : '';
           const evLbl = r.event === 'workflow_dispatch' ? '手动' : r.event === 'schedule' ? '定时' : (r.event || '');
-          const resLbl = CONCLUSION_NAME[r.conclusion] || r.conclusion || '运行中';
+          const resLbl = CONCLUSION_NAME[r.conclusion] || r.conclusion || '状态未知';
           return `<button type="button" class="btn small${isOn ? ' primary' : ''}" data-ngw-run="${esc(r.run_id)}">${esc(timeStr)} ${esc(evLbl)} · ${esc(resLbl)} (#${esc(r.run_id)})</button>`;
         }).join('')}</div>`
       : '';
