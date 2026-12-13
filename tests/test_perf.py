@@ -59,6 +59,32 @@ class PerfIngestTests(unittest.TestCase):
         self.assertFalse(is_perf_artifact(f"perf-smoke-shell-log-{SHA}"))
         self.assertFalse(is_perf_artifact("e2e-results"))
 
+    def test_pr2351_metric_files_are_split_and_classified_by_filename(self):
+        blob = archive({
+            "perf-1-installer-size-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "size", "rows": [
+                {"component": "installer", "durationMs": 612.4, "budget": 860, "verdict": "ok"}]}),
+            "perf-2-install-duration-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "install", "rows": [
+                {"component": "install-nsis", "durationMs": 59400, "budget": 180000, "verdict": "ok"}]}),
+            "perf-3-cold-start-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "cold-start", "rows": [
+                {"component": "shell-boot", "durationMs": 3320, "budget": 4200, "sessionKind": "first", "verdict": "ok"}]}),
+            "perf-4-warm-start-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "warm-start", "rows": [
+                {"component": "warmup-done", "durationMs": 1318, "budget": 5000, "sessionKind": "warm", "verdict": "ok"}]}),
+            "perf-5-first-chat-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "first-chat", "rows": [
+                {"component": "first-chat-e2e", "durationMs": 19000, "budget": 180000, "sessionKind": "first", "verdict": "ok"}],
+                "accounting": {"failed": []}}),
+            "perf-6-uninstall-residue-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "uninstall", "rows": [
+                {"component": "data-footprint", "durationMs": None, "verdict": "ok"}]}),
+            "perf-6-residue-scan-targets-win.json": json.dumps({"paths": []}),
+            "perf-history-win.json": json.dumps({"history": []}),
+        })
+        parsed = parse_perf_blob(blob)
+        self.assertEqual(parsed["machine"], "windows-latest-x64")
+        self.assertEqual({row["metric"] for row in parsed["rows"]}, {"size", "install", "first", "warm", "chat", "uninstall"})
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "first-chat-e2e")["metric"], "chat")
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "installer")["raw_unit"], "MB")
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "install-nsis")["raw_unit"], "ms")
+        self.assertEqual(parsed["accounting"], {"failed": []})
+
     def test_platform_suffixed_perf_artifacts_populate_perf(self):
         mac, win = f"perf-metrics-macos-arm64-{SHA}", f"perf-metrics-windows-x64-{SHA}"
         gh = GH([
