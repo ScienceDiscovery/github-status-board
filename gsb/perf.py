@@ -15,7 +15,27 @@ def is_perf_artifact(name) -> bool:
     return bool(PERF_ARTIFACT_NAME.match(str(name or "")))
 
 
+# Before PR #2351 every metric was stored under one of these four names. The
+# PR gives each metric its own platform-qualified file name. Readers accept both
+# layouts so artifacts collected before the rename remain usable.
+LEGACY_PERF_FILES = frozenset({"size.json", "install.json", "sessions.json", "uninstall.json"})
+# Kept as a public compatibility alias for callers that only need the legacy
+# contract's fixed names. Preserve the historical order for callers that
+# iterate over this tuple.
 PERF_FILES = ("size.json", "install.json", "sessions.json", "uninstall.json")
+NEW_PERF_FILE = re.compile(
+    r"^perf-(?P<metric>1-installer-size|2-install-duration|3-cold-start|"
+    r"4-warm-start|5-first-chat|6-uninstall-residue)-(?P<platform>win|mac|linux)\.json$",
+    re.I,
+)
+NEW_METRIC_NAMES = {
+    "1-installer-size": "size",
+    "2-install-duration": "install",
+    "3-cold-start": "first",
+    "4-warm-start": "warm",
+    "5-first-chat": "chat",
+    "6-uninstall-residue": "uninstall",
+}
 CHAT_COMPONENTS = frozenset({
     "run-enqueue", "run-schedule", "agent-build", "skills-list",
     "skills-import", "model-dispatch", "first-byte", "recording-done",
@@ -32,18 +52,29 @@ _KIND_UNIT_OVERRIDE = {
 }
 
 
+def _file_metric(file_name: str) -> str | None:
+    base = file_name.rsplit("/", 1)[-1].lower()
+    if base == "size.json":
+        return "size"
+    if base == "install.json":
+        return "install"
+    if base == "uninstall.json":
+        return "uninstall"
+    match = NEW_PERF_FILE.fullmatch(base)
+    return NEW_METRIC_NAMES.get(match.group("metric")) if match else None
+
+
 def _infer_metric(file_name: str, row: dict) -> str:
+    # New files are authoritative. In particular, the ⑤ file contains the
+    # first-chat window row whose legacy sessionKind is still "first".
+    file_metric = _file_metric(file_name)
+    if file_metric:
+        return file_metric
     kind = str(row.get("metric") or row.get("sessionKind") or "").strip().lower()
     if kind in ("size", "install", "first", "warm", "chat", "uninstall"):
         if kind in ("first", "warm") and str(row.get("component") or "").lower() in CHAT_COMPONENTS:
             return "chat"
         return kind
-    if file_name == "size.json":
-        return "size"
-    if file_name == "install.json":
-        return "install"
-    if file_name == "uninstall.json":
-        return "uninstall"
     if str(row.get("component") or "").lower() in CHAT_COMPONENTS:
         return "chat"
     return "first"
@@ -59,15 +90,21 @@ def _infer_raw_unit(file_name: str, doc_kind: str | None) -> str | None:
     """
     base = file_name.lower()
     kind = (doc_kind or "").strip().lower()
-    if base == "uninstall.json" or kind == "uninstall":
+    file_metric = _file_metric(base)
+    if file_metric == "uninstall" or base == "uninstall.json" or kind == "uninstall":
         return "处"
-    if base == "size.json" or kind == "size":
+    if file_metric == "size" or base == "size.json" or kind == "size":
         return "MB"
-    if base == "install.json" or kind == "install":
+    if file_metric == "install" or base == "install.json" or kind == "install":
         return "ms"
-    if base == "sessions.json":
+    if base == "sessions.json" or file_metric in ("first", "warm", "chat"):
         return "ms"
     return None
+
+
+def _is_perf_file(file_name: str) -> bool:
+    base = file_name.rsplit("/", 1)[-1].lower()
+    return base in LEGACY_PERF_FILES or NEW_PERF_FILE.fullmatch(base) is not None
 
 
 def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
@@ -123,9 +160,10 @@ def parse_perf_zip(zf: zipfile.ZipFile, names: list[str]) -> dict | None:
     """Extract normalized 6-metric performance rows from a perf-metrics artifact ZIP."""
     machine = None
     rows: list[dict] = []
+    metadata = {}
     for entry in names:
         base = entry.rsplit("/", 1)[-1].lower()
-        if base not in PERF_FILES:
+        if not _is_perf_file(base):
             continue
         try:
             doc = json.loads(zf.read(entry))
@@ -135,9 +173,16 @@ def parse_perf_zip(zf: zipfile.ZipFile, names: list[str]) -> dict | None:
         if found_machine and not machine:
             machine = found_machine
         rows.extend(found_rows)
+        # Keep document-level verdict and first-chat ledger fields available to
+        # renderers that explain a red smoke run. Scalar fields are copied once
+        # because all metric files share the same run metadata.
+        if isinstance(doc, dict):
+            for key in ("generatedAt", "exitCode", "firstChat", "accounting", "toleranceRatio", "budgetSource", "mode", "log"):
+                if key in doc and key not in metadata:
+                    metadata[key] = doc[key]
     if not rows:
         return None
-    return {"machine": machine or "default", "rows": rows}
+    return {"machine": machine or "default", "rows": rows, **metadata}
 
 
 def parse_perf_blob(blob: bytes) -> dict | None:
