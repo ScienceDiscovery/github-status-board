@@ -10,6 +10,11 @@ import zipfile
 # perf-smoke-shell-log-* is a log bundle, not metrics.
 PERF_ARTIFACT_NAME = re.compile(r"^perf-metrics(?:-|$)", re.I)
 
+# Bumped when the reader learns new artifact files. It is part of the cache
+# identity of perf artifacts only, so a new reader reads them again while the
+# large test-report artifacts keep keying off the report parser version.
+PERF_PARSER_VERSION = 2
+
 
 def is_perf_artifact(name) -> bool:
     return bool(PERF_ARTIFACT_NAME.match(str(name or "")))

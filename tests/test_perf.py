@@ -134,6 +134,33 @@ class PerfIngestTests(unittest.TestCase):
         self.assertEqual(again.downloads, [])
         self.assertTrue(project_perf([r2]))
 
+    def test_perf_artifact_inspected_by_an_older_reader_is_read_again(self):
+        win = f"perf-metrics-windows-x64-{SHA}"
+        blob = archive({
+            "perf-1-installer-size-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "size", "rows": [
+                {"component": "installer", "durationMs": 527.3, "budget": 880, "verdict": "ok"}]}),
+            "perf-5-first-chat-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "first-chat", "rows": [
+                {"component": "first-chat-e2e", "durationMs": 17785, "budget": 180000, "sessionKind": "first",
+                 "verdict": "ok"}]}),
+        })
+        gh = GH([{"id": 1, "name": win}], {1: blob})
+        r = run()
+        run_details(gh, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
+        # The row an older reader left behind: no metric file it could read, and an
+        # identity that predates the perf reader version.
+        cached = deepcopy(r)
+        cached["tests"][0].pop("perf")
+        cached["tests"][0]["status"] = "no_counts"
+        old_identity = cached["tests"][0]["cache_key"][:-1]
+        cached["tests"][0]["cache_key"] = old_identity
+        cached["inspected"] = {"1": old_identity}
+        again = GH([{"id": 1, "name": win}], {1: blob})
+        r2 = run()
+        run_details(again, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=cached, parser_version=6)
+        self.assertEqual(again.downloads, [1])
+        self.assertEqual({row["metric"] for t in r2["tests"] if t.get("perf") for row in t["perf"]["rows"]},
+                         {"size", "chat"})
+
     def test_real_ci_perf_zip_bytes(self):
         import os
         path = "/tmp/perfchk/16069190788.zip"
