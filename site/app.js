@@ -2949,9 +2949,9 @@
           error: c.error || '', steps: Array.isArray(c.steps) ? c.steps : [], html: c.html, record });
       }
     }
-    const runJobs = STATE.nightlyRunJobs[`${record.run_id}-1`]
-      || Object.entries(STATE.nightlyRunJobs).find(([k, v]) => k.startsWith(`${record.run_id}-`) && Array.isArray(v) && v.length)?.[1]
-      || [];
+    // Gate jobs belong to the attempt that uploaded this artifact. Never borrow
+    // another attempt's jobs: a rerun would show the failures of the attempt before it.
+    const runJobs = STATE.nightlyRunJobs[`${record.run_id}-${Number(record.attempt) || 1}`] || [];
     const seenGateJob = new Set();
     for (const j of runJobs) {
       const bucket = nightlyJobBucket(j?.name);
@@ -3384,6 +3384,11 @@
     }
     return `<div id="ui-e2e-issues" class="card ue2e-issues-card"><h3>当前问题与回退聚焦 <span class="sub">按「失败」与「重试通过」分列 · 自动识别新增退化与连续失败</span></h3>${body}</div>`;
   }
+  // A rerun uploads its own artifact, so one run can own several entries.
+  function ue2eAttemptTag(record) {
+    const attempt = Number(record?.attempt) || 1;
+    return attempt > 1 ? ` · 第${attempt}次` : '';
+  }
   function ue2eMatrix(current, columns, diff, loading) {
     const view = STATE.uiE2eView;
     const byRun = new Map(columns.map((run) => [run, new Map((run.cases || []).map((c) => [c.key, c]))]));
@@ -3423,7 +3428,7 @@
     }
     const head = columns.map((run) => {
       const timeTag = run.time ? `<small class="ue2e-day-time">${esc(run.time)}</small>` : '';
-      return `<th class="ue2e-day-col${ue2eIsCurrent(run, current) ? ' current' : ''}"><span>${esc((run.day || '').slice(5).replace('-', '/'))}</span>${timeTag}<small>${run.executed ? `${run.totals.passed}/${run.executed}` : run.cases ? '无数据' : '读取中'}</small></th>`;
+      return `<th class="ue2e-day-col${ue2eIsCurrent(run, current) ? ' current' : ''}"><span>${esc((run.day || '').slice(5).replace('-', '/'))}${esc(ue2eAttemptTag(run.record))}</span>${timeTag}<small>${run.executed ? `${run.totals.passed}/${run.executed}` : run.cases ? '无数据' : '读取中'}</small></th>`;
     }).join('');
     const rows = filtered.map((item) => {
       const streak = diff.streaks.get(item.key) || 0, isReg = diff.regressedIds.has(item.key), isRec = diff.recoveredIds.has(item.key);
@@ -3460,7 +3465,7 @@
       { key: 'time', label: '时间', render: (r) => `<span class="nowrap">${esc(r.day)}${r.time ? ` <span class="muted">${esc(r.time)}</span>` : ''}${ue2eIsCurrent(r, current) ? ` ${badge('当前', 'info')}` : ''}</span>`, sort: (r) => Date.parse(r.record.created_at) || 0 },
       { key: 'branch', label: '分支 / 提交', render: (r) => `<span class="nowrap"><code>${esc(r.branch || '—')}</code>${r.sha ? ` <span class="muted">${esc(r.sha.slice(0, 7))}</span>` : ''}</span>` },
       { key: 'event', label: '触发', sortable: false, render: (r) => esc(UE2E_EVENT[r.event] || r.event || '—') },
-      { key: 'run', label: '运行', sortable: false, render: (r) => (r.url ? link(r.url, `#${esc(r.record.run_id)}`) : `#${esc(r.record.run_id)}`) },
+      { key: 'run', label: '运行', sortable: false, render: (r) => `${r.url ? link(r.url, `#${esc(r.record.run_id)}`) : `#${esc(r.record.run_id)}`}${esc(ue2eAttemptTag(r.record))}` },
       { key: 'passRate', label: '严格通过率', num: true, render: (r) => (r.passRate == null ? '—' : `${ratioBar(r.passRate, r.passRate === 100 ? 'good' : r.passRate >= 80 ? 'warn' : 'bad')}${pct(r.passRate)}`), sort: (r) => r.passRate ?? -1 },
       { key: 'counts', label: 'PASS / FLAKY / FAIL', num: true, sortable: false, render: (r) => `<span class="nowrap"><span class="good-text">${n(r.totals.passed)}</span> / <span class="${r.totals.flaky ? 'ue2e-flaky-text' : 'muted'}">${n(r.totals.flaky)}</span> / <span class="${r.totals.failed ? 'bad-text' : 'muted'}">${n(r.totals.failed)}</span></span>` },
       { key: 'skipped', label: '跳过', num: true, render: (r) => n(r.totals.skipped), sort: (r) => r.totals.skipped },
@@ -3500,7 +3505,7 @@
     const hasData = e2eHasData;
     const { line, every, all, branches, branchCounts, branchRuns, days, desc, current, prev, diff, loading, unreadable } = e2eBoardModel();
     for (const run of desc.slice(0, 14)) {
-      if (run?.record?.run_id) loadNightlyRunJobs(run.record.run_id, 1);
+      if (run?.record?.run_id) loadNightlyRunJobs(run.record.run_id, Number(run.record.attempt) || 1);
     }
     if (!STATE.e2e || !all.length) {
       const others = every.length - all.length;
@@ -3519,11 +3524,11 @@
       </div>` : '';
     const controls = `<div class="ue2e-controls">
       <div class="ue2e-controls-left">
-        <div class="ue2e-meta-line">${status}<span>分支 <code>${esc(current.branch || '—')}</code></span><span>运行 ${current.url ? link(current.url, `#${esc(current.record.run_id)}`) : `#${esc(current.record.run_id)}`}</span><span>${esc(shortDateTime(current.createdAt || current.record.created_at))}</span>${/^https:\/\//.test(current.record.artifact_url || '') ? link(current.record.artifact_url, '产物 ↗', ' class="btn small"') : ''}</div>
+        <div class="ue2e-meta-line">${status}<span>分支 <code>${esc(current.branch || '—')}</code></span><span>运行 ${current.url ? link(current.url, `#${esc(current.record.run_id)}`) : `#${esc(current.record.run_id)}`}${esc(ue2eAttemptTag(current.record))}</span><span>${esc(shortDateTime(current.createdAt || current.record.created_at))}</span>${/^https:\/\//.test(current.record.artifact_url || '') ? link(current.record.artifact_url, '产物 ↗', ' class="btn small"') : ''}</div>
         <div class="ue2e-meta-sub muted">${esc(UE2E_EVENT[current.event] || current.event || '运行')} · <code>${esc(current.sha ? current.sha.slice(0, 12) : '—')}</code> · ${n(current.record.reports?.length || 0)} 份 Playwright 报告 · 产物保留至 ${esc(date(current.record.expires_at))}</div>
       </div>
       <div class="ue2e-controls-right">
-        <select data-ue2e-run aria-label="切换查看运行"><option value="">最新有效运行</option>${branchRuns.slice(0, 30).map((r) => `<option value="${esc(r.record.artifact_id)}"${String(view.runId) === String(r.record.artifact_id) ? ' selected' : ''}>${esc(`${r.day}${r.time ? ` ${r.time}` : ''} · ${r.branch || '—'} · #${r.record.run_id} · ${hasData(r) ? `${pct(r.passRate)} (${r.totals.passed}/${r.executed})` : '无用例数据'}`)}</option>`).join('')}</select>
+        <select data-ue2e-run aria-label="切换查看运行"><option value="">最新有效运行</option>${branchRuns.slice(0, 30).map((r) => `<option value="${esc(r.record.artifact_id)}"${String(view.runId) === String(r.record.artifact_id) ? ' selected' : ''}>${esc(`${r.day}${r.time ? ` ${r.time}` : ''} · ${r.branch || '—'} · #${r.record.run_id}${ue2eAttemptTag(r.record)} · ${hasData(r) ? `${pct(r.passRate)} (${r.totals.passed}/${r.executed})` : '无用例数据'}`)}</option>`).join('')}</select>
         <div class="seg" role="group" aria-label="趋势时间范围">${[[7, '7天'], [14, '14天'], [30, '30天'], [0, '全部']].map(([value, label]) => `<button type="button" class="${Number(view.range) === value ? 'on' : ''}" data-ue2e-range="${value}">${label}</button>`).join('')}</div>
       </div>
     </div>${branchBar}`;
@@ -4160,21 +4165,32 @@
     const filteredRuns = allRuns.filter((r) => r.machine === view.machine && (view.gate === 'all' || r.gate === view.gate))
       .sort((a, b) => a.day.localeCompare(b.day) || (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
 
-    // Build continuous day axis (last 7 or 14 days from latest run day)
+    // Build continuous day axis: the last 7 or 14 days ending today, so a day
+    // without a run still gets its card and fills in once the gate reports.
     const range = view.range === 7 ? 7 : 14;
     const runByDay = new Map();
     for (const r of filteredRuns) if (r.day) runByDay.set(r.day, r);
     const sortedDays = [...runByDay.keys()].sort();
     const lastDay = sortedDays.at(-1) || '';
+    const today = scoreDay(new Date().toISOString()) || '';
+    const gapDays = lastDay && today
+      ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${lastDay}T00:00:00Z`)) / 86400000)
+      : 0;
+    // End the axis on today while the latest run is still inside the window, so a
+    // day the gate has not reported yet gets its card. Stale data keeps its own
+    // window instead of sliding out of it.
+    const endDay = today && gapDays <= range - 1 ? [lastDay, today].filter(Boolean).sort().at(-1) || '' : lastDay;
     const visibleDays = [];
-    if (lastDay) {
-      const endTs = Date.parse(`${lastDay}T00:00:00Z`);
+    if (endDay) {
+      const endTs = Date.parse(`${endDay}T00:00:00Z`);
       for (let i = range - 1; i >= 0; i--) {
         visibleDays.push(new Date(endTs - i * 86400000).toISOString().slice(0, 10));
       }
     }
-    if (!visibleDays.includes(view.day)) view.day = lastDay;
+    if (!visibleDays.includes(view.day)) view.day = lastDay || endDay;
     const activeDay = view.day;
+    // A day the gate has not reported yet: every value reads as a placeholder.
+    const noRun = !runByDay.has(activeDay);
 
     // Collect all components per metric across the visible runs of this machine
     const compIndex = new Map(); // metric -> Map(comp -> Map(day -> row))
@@ -4276,7 +4292,7 @@
       const dayRows = comps.map((c) => rowAt(m.key, c, activeDay));
       const measuredCnt = dayRows.filter((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))).length;
       const skippedCnt = dayRows.filter((r) => r && String(r.verdict || '').toLowerCase() === 'skipped').length;
-      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : '未测量';
+      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : noRun ? '—' : '未测量';
       const tone = st === 'hang' || st === 'reg2' ? 'bad' : st === 'reg1' ? 'warn' : st === 'ok' ? 'good' : 'empty';
       const daySts = visibleDays.map((_, i) => metricStatusAt(m.key, i));
       const budgetTxt = firstRow?.budget != null ? perfFmtBudget(firstRow.budget, m.unit, firstRow.raw_unit) : null;
@@ -4312,7 +4328,7 @@
           <div class="e2eg-row-top">${badgeHtml}<code class="e2eg-row-title">${esc(c)}</code></div>
           <div class="perf-row-spark">${sparkHtml(daySts)}</div>
         </div>
-        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${budgetTxt ? `预算 ${esc(budgetTxt)}` : '详情 ›'}</span></div>
+        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(noRun ? '—' : perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${budgetTxt ? `预算 ${esc(budgetTxt)}` : '详情 ›'}</span></div>
       </button>`;
     }).join('') : empty('该指标暂无组件数据');
 
@@ -4328,7 +4344,7 @@
       const noteText = r?.note || pts.findLast((p) => p.note)?.note || '';
       const ratioText = (r?.durationMs != null && Number(budgetVal) > 0) ? `${((Number(r.durationMs) / Number(budgetVal)) * 100).toFixed(1)}%` : '—';
       const skipLbl = st === 'none' ? perfSkipLabel(r) : null;
-      const statusLbl = st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
+      const statusLbl = noRun ? '—' : st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
       const badgeHtml = skipLbl ? badge(skipLbl, '') : perfBadge(st);
       const rawUnit = r?.raw_unit ?? pts.findLast((p) => p.value != null || p.budget != null)?.raw_unit ?? null;
       const displayPts = perfDisplayPoints(pts, activeMetric.unit, rawUnit);
@@ -4341,7 +4357,7 @@
         </div>
         ${noteText && st !== 'ok' ? `<div class="ngw-diag ${st === 'hang' || st === 'reg2' ? 'bad' : 'warn'}"><strong>异常说明：</strong>${esc(noteText)}</div>` : ''}
         <div class="e2eg-kpis">
-          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(perfFmtRow(r, activeMetric.unit))}</strong></div>
+          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(noRun ? '—' : perfFmtRow(r, activeMetric.unit))}</strong></div>
           <div class="e2eg-kpi"><span>预算上限</span><strong>${budgetTxt ? esc(budgetTxt) : '—'}</strong></div>
           <div class="e2eg-kpi"><span>预算占用率</span><strong>${esc(ratioText)}</strong></div>
           <div class="e2eg-kpi"><span>判定状态</span><strong>${esc(statusLbl)}</strong></div>
